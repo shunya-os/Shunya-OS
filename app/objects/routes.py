@@ -6,6 +6,10 @@ from app.authz.workspace_context import (
     resolve_current_organization,
     resolve_current_workspace,
 )
+from app import db
+import logging
+
+logger = logging.getLogger(__name__)
 
 
 objects_bp = Blueprint("objects", __name__, url_prefix="/api/v1/objects")
@@ -622,3 +626,91 @@ def object_insights(object_id: str):
     })
 
     return jsonify({"success": True, "insights": insights, "data": insights})
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+# Classification taxonomy (G1.36 Stage 2)
+# ═══════════════════════════════════════════════════════════════════════════
+
+VALID_CLASSIFICATIONS = frozenset(
+    ["personal", "business", "shared", "unclassified", "sensitive"]
+)
+
+
+@objects_bp.route("/<object_id>/classification", methods=["PUT"])
+@require_permission("rel.edit")
+def set_classification(object_id):
+    """Set or correct the classification of an object.
+
+    Accepts:
+        PUT /api/v1/objects/<id>/classification
+        {"classification": "personal"|"business"|"shared"|"unclassified"|"sensitive"}
+
+    Validates the classification label, authorizes the caller against the
+    canonical object service, and records an audit event for the change.
+    """
+    identity_id, organization_id, error = _read_context()
+    if error:
+        return error
+    data = request.get_json(silent=True) or {}
+    classification = (data.get("classification") or "").strip().lower()
+
+    if classification not in VALID_CLASSIFICATIONS:
+        return jsonify({
+            "success": False,
+            "error": f"Invalid classification '{classification}'. Must be one of: "
+                     f"{', '.join(sorted(VALID_CLASSIFICATIONS))}",
+        }), 400
+
+    svc = get_object_service()
+    obj = _resolve_object_for_read(object_id, svc, identity_id, organization_id)
+    if not obj:
+        return jsonify({"error": "Not found", "success": False}), 404
+
+    try:
+        from app.objects.legacy_models import ShunyaObject
+        record = ShunyaObject.query.get(obj["id"])
+        if not record:
+            return jsonify({"error": "Object record not found", "success": False}), 404
+
+        old_classification = record.classification or "unclassified"
+        record.classification = classification
+        db.session.commit()
+
+        # Audit trail
+        try:
+            from app.models import ActivityLog
+            log = ActivityLog(
+                organization_id=organization_id or 0,
+                identity_id=identity_id or "",
+                action="classification.change",
+                entity_type="shunya_object",
+                entity_id=obj.get("id"),
+                details={
+                    "from": old_classification,
+                    "to": classification,
+                    "object_id": obj.get("object_id"),
+                },
+            )
+            db.session.add(log)
+            db.session.commit()
+        except Exception:
+            db.session.rollback()  # roll back the audit log write only
+            # Audit log failure must not revert the classification change
+            # The classification was committed above; audit is best-effort
+            logger.warning("Failed to write classification audit log for object %s",
+                           object_id)
+
+        return jsonify({
+            "success": True,
+            "data": {
+                "object_id": obj.get("object_id"),
+                "classification": classification,
+                "previous_classification": old_classification,
+                "valid_classifications": sorted(VALID_CLASSIFICATIONS),
+            },
+        })
+
+    except Exception:
+        logger.exception("Failed to update classification for object %s", object_id)
+        return jsonify({"success": False, "error": "Internal error"}), 500

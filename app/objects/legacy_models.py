@@ -80,13 +80,14 @@ class ShunyaObject(db.Model):
     is_deleted = db.Column(db.Boolean, default=False)
     content = db.Column(db.Text, nullable=True)
     space_id = db.Column(db.String(64), nullable=True)
+    classification = db.Column(db.String(20), default='unclassified')  # personal|business|shared|unclassified|sensitive
 
     def to_dict(self):
         return {
             'id': self.id, 'object_id': self.object_id, 'workspace_id': self.workspace_id,
             'organization_id': self.organization_id,
             'object_type': self.object_type, 'name': self.name, 'status': self.status,
-            'provenance': self.provenance,
+            'provenance': self.provenance, 'classification': self.classification,
             'data': self.data or {}, 'created_by': self.created_by,
             'created_at': self.created_at.isoformat() if self.created_at else None,
             'updated_at': self.updated_at.isoformat() if self.updated_at else None,
