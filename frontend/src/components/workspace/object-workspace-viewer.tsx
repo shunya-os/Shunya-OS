@@ -18,6 +18,25 @@ interface Props {
 }
 
 function IdentityCard({ data }: { data: any }) {
+  const VALID_CLASSIFICATIONS = ['personal', 'business', 'shared', 'unclassified', 'sensitive'];
+  const currentClassification = data.classification || 'unclassified';
+
+  const changeClassification = async (newClass: string) => {
+    try {
+      const resp = await fetch(`/api/v1/objects/${data.id}/classification`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ classification: newClass }),
+      });
+      const json = await resp.json();
+      if (json.success) {
+        data.classification = json.data.classification;
+      }
+    } catch (err) {
+      console.error('Classification update failed:', err);
+    }
+  };
+
   return (
     <div className="wksp-card wksp-card-identity">
       <div className="wksp-card-title">Identity</div>
@@ -29,6 +48,16 @@ function IdentityCard({ data }: { data: any }) {
         </div>
         <div className="wksp-identity-meta">
           {data.created_at && <span>Created: {new Date(data.created_at).toLocaleDateString()}</span>}
+        </div>
+        <div className="wksp-classification-row">
+          <span className="wksp-classification-label">Classification</span>
+          <select className="wksp-classification-select"
+            value={currentClassification}
+            onChange={(e) => changeClassification(e.target.value)}>
+            {VALID_CLASSIFICATIONS.map((c) => (
+              <option key={c} value={c}>{c}</option>
+            ))}
+          </select>
         </div>
       </div>
     </div>
@@ -272,6 +301,9 @@ export const ObjectWorkspaceViewer: FC<Props> = ({ objectId, objectType }) => {
 .wksp-status-pending, .wksp-status-new, .wksp-status-in_progress { background: rgba(245,166,35,0.15); color: #f5a623; }
 .wksp-status-failed, .wksp-status-cancelled, .wksp-status-unknown { background: rgba(239,68,68,0.15); color: #f88; }
 .wksp-identity-meta { font-size: 12px; color: var(--shunya-text-secondary, #888); }
+.wksp-classification-row { display: flex; align-items: center; gap: 8px; margin-top: 4px; }
+.wksp-classification-label { font-size: 11px; color: var(--shunya-text-secondary, #888); text-transform: uppercase; letter-spacing: 0.03em; }
+.wksp-classification-select { font-size: 12px; padding: 2px 6px; border-radius: 4px; border: 1px solid var(--shunya-surface-1, #22222e); background: var(--shunya-surface-2, #1a1a26); color: var(--shunya-text, #e0e0e0); cursor: pointer; }
 .wksp-context-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; }
 .wksp-context-item { display: flex; flex-direction: column; gap: 1px; }
 .wksp-context-label { font-size: 10px; color: var(--shunya-text-secondary, #888); text-transform: capitalize; }
