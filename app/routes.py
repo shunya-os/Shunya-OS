@@ -2154,15 +2154,31 @@ def api_backfill_document_facts():
 @api.route("/knowledge-facts", methods=["GET"])
 @session_required
 def api_list_knowledge_facts():
-    """List knowledge facts, optionally filtered by domain or category."""
+    """List knowledge facts, optionally filtered by domain or category.
+
+    Organization-scoped: only facts belonging to the caller's organization
+    (or unclassified legacy facts with NULL organization_id) are returned.
+    """
     from app.shunya.knowledge_store import KnowledgeFact
+    import sqlalchemy as sa
 
     domain = request.args.get("domain", "")
     category = request.args.get("category", "")
     limit = min(int(request.args.get("limit", 50)), 200)
     offset = int(request.args.get("offset", 0))
+    org_id = session.get("current_org_id")
 
     q = db.session.query(KnowledgeFact).filter(KnowledgeFact.superseded_at.is_(None))
+
+    # Scope to the caller's organization + unclassified legacy records
+    if org_id:
+        q = q.filter(
+            sa.or_(
+                KnowledgeFact.organization_id == org_id,
+                KnowledgeFact.organization_id.is_(None),
+            )
+        )
+
     if domain:
         q = q.filter(KnowledgeFact.domain == domain)
     if category:

@@ -54,6 +54,7 @@ class KnowledgeFact(db.Model):
     source = Column(String(255), default="manual")  # manual, web_scrape, reasoning, learning
     checksum = Column(String(64), unique=True)  # SHA-256 of content for integrity
     created_by = Column(String(120), default="system")  # user or system component
+    organization_id = Column(Integer, nullable=True, index=True)  # G1.36 C-2: tenant scoping
     superseded_at = Column(DateTime, nullable=True)  # When this version was superseded
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
 
@@ -159,12 +160,17 @@ class ImmutableKnowledgeStore:
               confidence: float = 1.0,
               evidence: str = "",
               source: str = "manual",
-              created_by: str = "system") -> KnowledgeFact:
+              created_by: str = "system",
+              organization_id: int | None = None) -> KnowledgeFact:
         """
         Store a new fact. Creates a new version automatically.
 
         Never overwrites — always appends a new version.
         Previous version is marked as superseded.
+
+        ``organization_id`` scopes the fact to a specific tenant. When None,
+        the fact remains accessible only through unscoped queries (legacy/
+        unclassified).
         """
         # Serialize value
         if not isinstance(value, str):
@@ -194,6 +200,7 @@ class ImmutableKnowledgeStore:
             source=source,
             checksum=checksum,
             created_by=created_by,
+            organization_id=organization_id,
         )
         self._session.add(fact)
         self._session.commit()
@@ -254,8 +261,14 @@ class ImmutableKnowledgeStore:
         facts = query.order_by(KnowledgeFact.fact_key).all()
         return [f.to_dict() for f in facts]
 
-    def search(self, query_str: str, domain: str = "", limit: int = 20) -> list[dict]:
-        """Search current facts by key, value, or category."""
+    def search(self, query_str: str, domain: str = "", limit: int = 20,
+               organization_id: int | None = None) -> list[dict]:
+        """Search current facts by key, value, or category.
+
+        When organization_id is provided, only facts belonging to that org
+        (or with NULL organization_id — unclassified legacy records) are
+        returned. Callers should always pass the resolved org scope.
+        """
         q = f"%{query_str}%"
         conditions = [
             KnowledgeFact.fact_key.ilike(q),
@@ -266,12 +279,20 @@ class ImmutableKnowledgeStore:
         query = self._session.query(KnowledgeFact).filter(
             KnowledgeFact.superseded_at.is_(None),
         )
-        # Only use OR_ if we imported it
         import sqlalchemy as sa
         query = query.filter(sa.or_(*conditions))
 
         if domain:
             query = query.filter(KnowledgeFact.domain == domain)
+
+        if organization_id is not None:
+            query = query.filter(
+                sa.or_(
+                    KnowledgeFact.organization_id == organization_id,
+                    KnowledgeFact.organization_id.is_(None),  # unclassified legacy
+                )
+            )
+
         facts = query.order_by(KnowledgeFact.created_at.desc()).limit(limit).all()
         return [f.to_dict() for f in facts]
 
