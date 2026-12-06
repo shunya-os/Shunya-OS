@@ -231,6 +231,42 @@ If any verification fails, the change is not complete.
 
 ---
 
+## Part V-A — Product Truth Over Green Checks (Permanent Rule)
+
+**This rule is permanent and applies to all SHUNYA work — implementation, AI-generated
+code, autonomous execution, testing, refactoring, and release certification. It may not
+be weakened by any milestone, phase report, or green status.**
+
+Never optimise implementation merely to make tests, builds, CI pipelines, dashboards or
+phase reports green. Every implementation must be logically correct, architecturally
+sound, fully integrated and usable across the complete human journey.
+
+A feature is NOT complete because:
+- Its screen renders.
+- Its button responds.
+- Its API returns HTTP 200.
+- Its database table exists.
+- Its unit tests pass.
+- Its navigation route opens.
+- Its implementation report claims completion.
+- A permission decorator has been added.
+- A button, menu item or control has been hidden or disabled.
+- A local mock or an isolated function succeeds.
+- Hermes (or any agent) reports completion.
+
+It is complete ONLY when the intended human outcome works end-to-end, including
+frontend, backend, business logic, persistence, relationships, permissions,
+integrations, errors, recovery and observable evidence. A control the frontend
+hides is not a security boundary: the authoritative backend must independently
+enforce every rule. A change is not a fix until the real user journey is proven
+on the real execution path.
+
+Never sacrifice product quality, architectural integrity, security, usability or user
+experience to achieve a green status. A green pipeline result is evidence about the
+pipeline — it is not evidence that the user's outcome works.
+
+---
+
 ## Part VI — Forbidden Engineering Behaviours
 
 The following behaviours are constitutionally forbidden:

@@ -815,7 +815,17 @@ def chat():
             'outcome_id': execution_info.get('outcome_id'),
             'task_id': execution_info.get('task_id'),
             'drilldown': execution_info.get('drilldown'),
+            'stage': execution_info.get('stage'),
+            'requires_approval': execution_info.get('requires_approval', False),
         }
+        # G1.37 H-03: a consequential command is NOT accepted/executed — say so
+        # plainly rather than letting the user believe the action was taken.
+        if execution_info.get('requires_approval'):
+            response_data['approval_required'] = True
+            response_data['message'] = (
+                "Nothing has been executed. This is a consequential action and "
+                "requires your explicit approval before it can run."
+            )
     # Persist AI response to conversation
     response_data['conversation_id'] = conversation_id
     try:

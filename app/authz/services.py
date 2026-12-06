@@ -127,6 +127,52 @@ def get_member_permissions(organization_id: int, identity_id: str) -> list:
     return sorted(perms)
 
 
+def effective_permission_set(organization_id: int, identity_id: str) -> set:
+    """Every permission the identity effectively holds in the organization.
+
+    Canonical authority truth, mirroring ``check_permission``'s owner bypass:
+    an active ``owner`` holds the full canonical permission vocabulary; any
+    other role holds exactly its assigned permission set. An identity with no
+    active membership holds nothing.
+    """
+    from app.models import OrgMember
+    from app.authz.models import PERMISSIONS
+    member = OrgMember.query.filter_by(
+        organization_id=organization_id,
+        identity_id=identity_id,
+        is_active=True,
+    ).first()
+    if not member:
+        return set()
+    if member.role == "owner":
+        return set(PERMISSIONS.keys())
+    return set(get_member_permissions(organization_id, identity_id))
+
+
+def delegation_excess(granted_permissions, organization_id: int,
+                      identity_id: str) -> set:
+    """Permission keys a caller is NOT authorised to grant.
+
+    Security invariant (G1.37 H-01): a caller must never grant authority they
+    do not themselves hold. Returns the empty set when the delegation is within
+    the caller's authority (this includes an ``owner``, who holds all
+    authority), and the exceeding keys otherwise. A caller with no active
+    membership exceeds everything.
+    """
+    wanted = {str(p) for p in (granted_permissions or [])}
+    from app.models import OrgMember
+    member = OrgMember.query.filter_by(
+        organization_id=organization_id,
+        identity_id=identity_id,
+        is_active=True,
+    ).first()
+    if not member:
+        return wanted
+    if member.role == "owner":
+        return set()
+    return wanted - set(get_member_permissions(organization_id, identity_id))
+
+
 def get_all_permission_keys() -> list:
     """Get all canonical permission keys and descriptions."""
     from app.authz.models import PERMISSIONS

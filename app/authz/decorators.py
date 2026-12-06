@@ -112,11 +112,18 @@ _SELECTION_REQUIRED_CODES = {
 }
 
 
-def require_permission(permission: str):
+def require_permission(permission: str, *, allow_personal: bool = True):
     """Decorator: require the given permission for the current user.
 
     Applies to Flask routes. Denies unauthenticated users (401) and users
     without the permission or without an authorized organization (403).
+
+    ``allow_personal`` (default ``True``) preserves the personal-scope bypass
+    for personal-capable routes: a caller whose resolved workspace scope is
+    PERSONAL is admitted with ``g.current_org_id = None``. Organization-only
+    operations (role/authority management, organization-scoped execution) must
+    pass ``allow_personal=False`` so a personal-scope caller is DENIED rather
+    than admitted with an empty organization context.
     """
     def decorator(fn):
         @functools.wraps(fn)
@@ -131,7 +138,7 @@ def require_permission(permission: str):
                 # Personal scope bypass for personal-capable routes
                 from app.authz.workspace_context import WorkspaceScope
                 ws_scope = getattr(g, "current_workspace_scope", None)
-                if ws_scope == WorkspaceScope.PERSONAL:
+                if allow_personal and ws_scope == WorkspaceScope.PERSONAL:
                     g.identity_id = identity
                     g.current_org_id = None
                     return fn(*args, **kwargs)

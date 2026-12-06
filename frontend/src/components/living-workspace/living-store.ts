@@ -399,27 +399,62 @@ export const useLivingStore = create<LivingStore>((set, get) => ({
       let result: any;
       advanceStage('retrieving', 0.3);
 
+      let resp: Response;
       if (actionType === 'outcome') {
-        const resp = await fetch('/outcomes/execute', {
+        resp = await fetch('/outcomes/execute', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           credentials: 'include',
           body: JSON.stringify(payload),
         });
-        result = await resp.json();
         advanceStage('deciding', 0.5);
       } else {
         advanceStage('deciding', 0.5);
-        const resp = await fetch(
+        resp = await fetch(
           `/api/v1/objects/${encodeURIComponent((payload as any).type || '')}`,
           { method: 'POST', headers: { 'Content-Type': 'application/json' }, credentials: 'include', body: JSON.stringify(payload) }
         );
+      }
+
+      try {
         result = await resp.json();
+      } catch {
+        // A non-JSON body (e.g. a proxy error) is a FAILURE, not a success.
+        result = { success: false, error: `Request failed (HTTP ${resp.status})` };
       }
 
       advanceStage('executing', 0.75);
 
-      if (result && result.success !== false) {
+      // Truthful result handling (G1.37 H-02/H-03): only a backend
+      // `success === true` counts as completed. A consequential action returns
+      // `status: "approval_required"` — render it as awaiting approval, NEVER
+      // as completed. Anything else is an error.
+      const awaitingApproval = !!(result && result.status === 'approval_required');
+      const succeeded = !!(result && result.success === true);
+
+      if (awaitingApproval) {
+        const msg = result.message || 'This action requires your explicit approval before it can run.';
+        set((s) => ({
+          activeExecutions: s.activeExecutions.map((e) =>
+            e.id === executionId
+              ? { ...e, status: 'awaiting_approval', progress: 0.75, currentStage: 'awaiting_approval', result: msg }
+              : e
+          ),
+          observations: [
+            ...s.observations,
+            {
+              id: `obs-${Date.now()}`,
+              title: `${actionLabel} — awaiting approval`,
+              description: msg,
+              type: 'insight' as const,
+              confidence: 0.5,
+              evidence: (result.requires_approval || []).join(', '),
+              source: 'shunya-execution',
+              timestamp: timestamp(),
+            },
+          ],
+        }));
+      } else if (succeeded) {
         advanceStage('completing', 1.0);
         set((s) => ({
           activeExecutions: s.activeExecutions.map((e) =>
@@ -445,7 +480,7 @@ export const useLivingStore = create<LivingStore>((set, get) => ({
         set((s) => ({
           activeExecutions: s.activeExecutions.map((e) =>
             e.id === executionId
-              ? { ...e, status: 'error', progress: 0, currentStage: 'failed', error: result?.error || 'Action failed' }
+              ? { ...e, status: 'error', progress: 0, currentStage: 'failed', error: result?.error || result?.message || 'Action failed' }
               : e
           ),
         }));

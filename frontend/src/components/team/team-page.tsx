@@ -91,6 +91,19 @@ export function TeamPage() {
 
   // Role change state
   const [changingRole, setChangingRole] = useState<number | null>(null);
+  // G1.37 H-01: role changes require admin.manage_roles. The UI reflects the
+  // authority returned by the backend — it is NOT the security boundary.
+  const [canManageRoles, setCanManageRoles] = useState(false);
+
+  const fetchMyPermissions = useCallback(async () => {
+    try {
+      const r = await fetch('/api/v1/authz/my-permissions', { credentials: 'include' });
+      const d: ApiResponse<string[]> = await r.json();
+      if (d.success && Array.isArray(d.data)) {
+        setCanManageRoles(d.data.includes('admin.manage_roles'));
+      }
+    } catch { /* capability is secondary; default to least privilege */ }
+  }, []);
 
   const fetchMembers = useCallback(async () => {
     try {
@@ -122,10 +135,10 @@ export function TeamPage() {
   useEffect(() => {
     (async () => {
       setLoading(true);
-      await Promise.all([fetchMembers(), fetchRoles(), fetchInvitations()]);
+      await Promise.all([fetchMembers(), fetchRoles(), fetchInvitations(), fetchMyPermissions()]);
       setLoading(false);
     })();
-  }, [fetchMembers, fetchRoles, fetchInvitations]);
+  }, [fetchMembers, fetchRoles, fetchInvitations, fetchMyPermissions]);
 
   // ── Invite ────────────────────────────────────────────────────────────
 
@@ -523,21 +536,27 @@ export function TeamPage() {
                     {member.email}
                   </td>
                   <td>
-                    <div className="tm-select-wrapper tm-select-small">
-                      <select
-                        className="tm-select"
-                        value={member.role || 'member'}
-                        onChange={(e) => handleRoleChange(member.id, e.target.value)}
-                        disabled={changingRole === member.id}
-                      >
-                        {roles.map((r) => (
-                          <option key={r.id} value={r.name}>
-                            {r.display_name}
-                          </option>
-                        ))}
-                      </select>
-                      <IconSelector size={12} className="tm-select-icon" />
-                    </div>
+                    {canManageRoles ? (
+                      <div className="tm-select-wrapper tm-select-small">
+                        <select
+                          className="tm-select"
+                          value={member.role || 'member'}
+                          onChange={(e) => handleRoleChange(member.id, e.target.value)}
+                          disabled={changingRole === member.id}
+                        >
+                          {roles.map((r) => (
+                            <option key={r.id} value={r.name}>
+                              {r.display_name}
+                            </option>
+                          ))}
+                        </select>
+                        <IconSelector size={12} className="tm-select-icon" />
+                      </div>
+                    ) : (
+                      <span className="tm-name-text" title="You need permission to manage roles">
+                        {roles.find((r) => r.name === member.role)?.display_name || member.role || 'member'}
+                      </span>
+                    )}
                   </td>
                   <td className="tm-td-date">{timeAgo(member.joined_at)}</td>
                   <td className="tm-td-actions">

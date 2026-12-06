@@ -517,45 +517,126 @@ def api_lead_status(lead_id):
 # ---------------------------------------------------------------------------
 
 
+# Consequential outcomes — money movement, external send, destructive/irreversible
+# actions. These must NEVER execute directly from an intent/keyword match on this
+# surface: they require an explicit approval decision. (G1.37 H-02 risk class.)
+_CONSEQUENTIAL_OUTCOME_KEYWORDS = (
+    "payment", "pay", "transfer", "refund", "expense",
+    "send", "broadcast", "delete", "archive", "book_",
+)
+_CONSEQUENTIAL_OUTCOMES_EXPLICIT = {
+    "create_advertisement", "schedule_social_post", "process_approval",
+}
+
+
+def _consequential_outcomes(outcome_name, intent, registry):
+    """Names of the requested outcome(s) that are consequential (need approval).
+
+    Classification is on the resolved outcome NAME, not the raw intent, so a
+    benign phrase cannot be blocked by an incidental keyword. When an intent is
+    given, every outcome it plausibly matches is considered.
+    """
+    names = []
+    if outcome_name:
+        names.append(outcome_name.strip().lower())
+    elif intent:
+        names.extend(o.name.lower() for o in registry.find_by_intent(intent))
+    flagged = []
+    for name in names:
+        if not name:
+            continue
+        if name in _CONSEQUENTIAL_OUTCOMES_EXPLICIT or \
+                any(k in name for k in _CONSEQUENTIAL_OUTCOME_KEYWORDS):
+            flagged.append(name)
+    return sorted(set(flagged))
+
+
+def _audit_outcome(identity_id, org_id, subject, outcome):
+    try:
+        from app.security.audit import log_audit
+        log_audit("execute" if outcome == "executed" else "update", "outcome_execute",
+                  resource_id=str(subject)[:50],
+                  details={"outcome": outcome, "subject": str(subject)[:200],
+                           "organization_id": org_id, "actor": identity_id})
+    except Exception:
+        logger.warning("outcome_execute audit write failed", exc_info=True)
+
+
 @api.route("/outcomes/execute", methods=["POST"])
-@session_required
+@require_permission("ai.use", allow_personal=False)
 def api_execute_outcome():
     """Execute an outcome by name or by natural language intent.
-    
+
+    G1.37 H-02 remediation. Requires the canonical ``ai.use`` authority AND an
+    authorized organization (membership-validated through the canonical
+    resolver — never a session field alone or a client-defaulted workspace).
+
     Request:
         {"name": "create_customer", "data": {...}}
         or
         {"intent": "Create a customer named Acme Corp", "data": {...}}
-    
-    Returns OutcomeResult with explanation.
+
+    Consequential outcomes (money movement / external send / destructive) are
+    NOT executed here — they return a truthful requires-approval response and
+    leave NO partial state behind.
     """
     data = request.get_json(silent=True) or {}
-    outcome_name = data.get("name", "")
-    intent = data.get("intent", "")
-    outcome_data = data.get("data", {})
-    
+    outcome_name = (data.get("name") or "").strip()
+    intent = (data.get("intent") or "").strip()
+    outcome_data = data.get("data", {}) or {}
+
+    org_id = g.current_org_id
+    identity_id = g.identity_id
+
     from app.outcome_engine import build_default_registry, OutcomeEngine, OutcomeContext
-    from app.production.objects import create_typed_object
-    
+
     registry = build_default_registry()
-    engine = OutcomeEngine(registry)
-    
-    identity_id = session.get("identity_id", "anonymous")
-    import asyncio
-    
+
+    # ── Risk classification: consequential outcomes require approval ──────
+    consequential = _consequential_outcomes(outcome_name, intent, registry)
+    if consequential:
+        _audit_outcome(identity_id, org_id, outcome_name or intent, "approval_required")
+        return jsonify({
+            "success": False,
+            "executed": False,
+            "status": "approval_required",
+            "requires_approval": consequential,
+            "message": ("Nothing was executed. This is a consequential action that "
+                        "requires an explicit approval decision, which is not available "
+                        "from this surface yet."),
+        }), 200
+
+    # ── Bind the action to an AUTHORIZED workspace (fail closed, no default) ──
+    from app.authz.workspace_context import authorized_workspace_ids
+    workspace_ids = authorized_workspace_ids(identity_id, org_id)
+    if not workspace_ids:
+        return jsonify({"success": False,
+                        "error": "No authorized workspace in this organization",
+                        "code": "workspace_context_missing"}), 403
+    requested_ws = data.get("workspace_id")
+    if requested_ws and requested_ws not in workspace_ids:
+        return jsonify({"success": False, "error": "Workspace not authorized",
+                        "code": "workspace_not_authorized"}), 403
+    workspace_id = requested_ws or workspace_ids[0]
+
     def _create_object(obj_type: str, obj_data: dict) -> dict:
-        """Create an object by calling the raw creation function directly."""
+        """Create an object, bound to the caller's resolved workspace."""
         try:
             from app.production.objects import _create_typed_object_raw
-            identity_id = session.get("identity_id", "anonymous")
-            return _create_typed_object_raw(obj_type, obj_data, identity_id)
+            merged = dict(obj_data or {})
+            merged.setdefault("workspace_id", workspace_id)
+            return _create_typed_object_raw(obj_type, merged, identity_id)
         except Exception as e:
             return {"success": False, "error": str(e)}
-    
+
+    engine = OutcomeEngine(registry)
+
+    import asyncio
+
     async def run():
         ctx = OutcomeContext(
             user_id=identity_id,
-            workspace_id=data.get("workspace_id", "default"),
+            workspace_id=workspace_id,
             identity_id=identity_id,
             session_data={"data": outcome_data},
             create_object_func=_create_object,
@@ -577,15 +658,20 @@ def api_execute_outcome():
             "used": result.used,
             "error": result.error,
         }
-    
+
     try:
         loop = asyncio.new_event_loop()
         asyncio.set_event_loop(loop)
         result = loop.run_until_complete(run())
         loop.close()
-        return jsonify(result), 200 if result.get("success") else 400
     except Exception as e:
+        logger.exception("outcome execution failed")
         return jsonify({"success": False, "error": str(e)}), 500
+
+    if result.get("success"):
+        _audit_outcome(identity_id, org_id, outcome_name or intent, "executed")
+        return jsonify(result), 200
+    return jsonify(result), 400
 
 
 @api.route("/outcomes/workflows", methods=["GET"])

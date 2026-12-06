@@ -220,10 +220,17 @@ def remove_member(member_id):
 # PUT /api/v1/team/members/<member_id>/role — change member's role
 # ---------------------------------------------------------------------------
 @team_bp.route("/members/<int:member_id>/role", methods=["PUT"])
-@require_permission("org.manage_members")
+@require_permission("admin.manage_roles", allow_personal=False)
 def change_member_role(member_id):
-    """Update a member's role assignment."""
+    """Update a member's role assignment.
+
+    G1.37 H-01: changing a member's role is an AUTHORITY change, so it requires
+    ``admin.manage_roles`` — not merely ``org.manage_members``. The caller may
+    not grant a role whose permission set exceeds their own (an owner holds all
+    authority; everyone else is capped by their own effective permissions).
+    """
     org_id = g.current_org_id
+    actor = g.identity_id
     body = request.get_json(silent=True) or {}
     new_role = (body.get("role") or "").strip().lower()
 
@@ -234,6 +241,16 @@ def change_member_role(member_id):
     role = Role.query.filter_by(organization_id=org_id, name=new_role).first()
     if not role:
         return jsonify({"success": False, "error": f"Role '{new_role}' does not exist in this organization"}), 400
+
+    # Delegation ceiling — the caller cannot grant authority they do not hold.
+    from app.authz.services import delegation_excess
+    import json as _json
+    excess = delegation_excess(_json.loads(role.permissions or "[]"), org_id, actor)
+    if excess:
+        logger.info("Role change denied (delegation ceiling): org=%s actor=%s target_role=%s",
+                    org_id, actor, new_role)
+        return jsonify({"success": False, "error": "Delegation exceeds your authority",
+                        "excess_permissions": sorted(excess)}), 403
 
     member = OrgMember.query.filter_by(
         id=member_id, organization_id=org_id, is_active=True
@@ -253,12 +270,21 @@ def change_member_role(member_id):
         member_id=member.id,
         role_id=role.id,
         scope="organization",
-        granted_by=g.identity_id or "system",
+        granted_by=actor or "system",
     )
     db.session.add(assignment)
     db.session.commit()
 
     logger.info("Role changed: org=%s member_id=%s new_role=%s", org_id, member_id, new_role)
+
+    try:
+        from app.security.audit import log_audit
+        log_audit("update", "member_role", resource_id=str(member.id), details={
+            "new_role": new_role, "role_id": role.id,
+            "organization_id": org_id, "actor": actor,
+        })
+    except Exception:
+        logger.warning("member_role audit write failed", exc_info=True)
 
     return jsonify({
         "success": True,
