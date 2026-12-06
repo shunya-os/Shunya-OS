@@ -161,7 +161,19 @@ class TestWebhookConnectorCertification:
 
     def test_webhook_signature_verification(self):
         from app.whatsapp_webhook import verify_whatsapp_signature
-        assert verify_whatsapp_signature(b"test", "sig") is True
+        # Without a configured token, the webhook must fail closed (security)
+        assert verify_whatsapp_signature(b"test", "sig") is False
+
+        # With a configured token, valid signature must pass
+        import os
+        token = "test-verify-token-abc"
+        os.environ["WHATSAPP_VERIFY_TOKEN"] = token
+        import hashlib, hmac
+        expected = hmac.new(token.encode(), b"test", hashlib.sha256).hexdigest()
+        assert verify_whatsapp_signature(b"test", f"sha256={expected}") is True
+        # Invalid signature with token must fail
+        assert verify_whatsapp_signature(b"test", "sha256=fake") is False
+        del os.environ["WHATSAPP_VERIFY_TOKEN"]
 
     def test_webhook_idempotency_by_message_id(self):
         from app.whatsapp_webhook import _CACHED_IDS
