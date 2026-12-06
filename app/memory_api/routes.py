@@ -488,3 +488,169 @@ def memory_health():
             ),
         },
     })
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+# Stage 3 — Memory create / update / correct APIs
+# ═══════════════════════════════════════════════════════════════════════════
+
+
+@memory_bp.route("", methods=["POST"])
+@require_permission("ai.edit_memory")
+def create_memory():
+    """Create a new memory entry.
+
+    POST /api/v1/memory
+    {"memory_key": "...", "value": "...", "memory_type": "..."}
+
+    Optional: summary, scope_type, truth_classification, provenance_source
+    """
+    if not _require_auth():
+        return jsonify({"success": False, "error": "Authentication required"}), 401
+
+    data = request.get_json(silent=True) or {}
+    memory_key = (data.get("memory_key") or "").strip()
+    value = (data.get("value") or "").strip()
+    if not memory_key or not value:
+        return jsonify({"success": False, "error": "memory_key and value are required"}), 400
+
+    from app.memory.models import MemoryRecord, MemoryProvenance
+    from app import db
+
+    memory_type = (data.get("memory_type") or "other").strip()
+    summary = (data.get("summary") or "")[:500]
+    scope_type = (data.get("scope_type") or "organization").strip()
+    truth_classification = (data.get("truth_classification") or "memory").strip()
+    provenance_source = (data.get("provenance_source") or "").strip()
+    identity_id = _identity_id()
+
+    try:
+        # Idempotency: same key + tenant + value = no-op
+        tenant_id = _tenant_id()
+        existing = MemoryRecord.query.filter_by(
+            memory_key=memory_key,
+        )
+        if tenant_id is not None:
+            existing = existing.filter_by(tenant_id=tenant_id)
+        existing = existing.filter_by(status="active").first()
+        if existing and existing.value == value:
+            return jsonify({
+                "success": True,
+                "data": _memory_record_to_dict(existing, include_id=True),
+                "idempotent": True,
+            })
+
+        record = MemoryRecord(
+            tenant_id=tenant_id,
+            memory_type=memory_type,
+            memory_key=memory_key,
+            value=value,
+            summary=summary,
+            scope_type=scope_type,
+            truth_classification=truth_classification,
+            status="active",
+            creation_mechanism="manual",
+            created_by=identity_id,
+        )
+        db.session.add(record)
+        db.session.flush()
+
+        if provenance_source:
+            prov = MemoryProvenance(
+                memory_id=record.id,
+                provenance_source=provenance_source,
+                creation_mechanism="manual",
+            )
+            db.session.add(prov)
+
+        db.session.commit()
+        return jsonify({
+            "success": True,
+            "data": _memory_record_to_dict(record, include_id=True),
+        }), 201
+
+    except Exception:
+        db.session.rollback()
+        logger.exception("Failed to create memory entry")
+        return jsonify({"success": False, "error": "Internal error"}), 500
+
+
+@memory_bp.route("/<int:entry_id>", methods=["PUT"])
+@require_permission("ai.edit_memory")
+def update_memory(entry_id: int):
+    """Update a memory entry's value and summary.
+
+    PUT /api/v1/memory/<id>
+    {"value": "...", "summary": "..."}
+
+    Preserves the original record (idempotent via supersede chain).
+    The update creates a soft-supersede: the original is archived and a new
+    version is created with corrected content.
+    """
+    if not _require_auth():
+        return jsonify({"success": False, "error": "Authentication required"}), 401
+
+    data = request.get_json(silent=True) or {}
+    new_value = (data.get("value") or "").strip()
+    new_summary = (data.get("summary") or "")[:500]
+
+    if not new_value:
+        return jsonify({"success": False, "error": "value is required"}), 400
+
+    from app.memory.models import MemoryRecord, MemoryProvenance
+    from app import db
+    from datetime import datetime, timezone
+
+    try:
+        query = MemoryRecord.query.filter(MemoryRecord.id == entry_id)
+        query = _apply_tenant_filter(query)
+        record = query.first()
+        if not record:
+            return jsonify({"success": False, "error": "Memory entry not found"}), 404
+
+        identity_id = _identity_id()
+        tenant_id = _tenant_id()
+
+        # Supersede the original: mark as superseded
+        old_value = record.value
+        record.status = "superseded"
+        record.superseded_by = record.id  # self-reference as correction chain anchor
+        db.session.flush()
+
+        # Create new version with corrected content
+        new_record = MemoryRecord(
+            tenant_id=record.tenant_id,
+            memory_type=record.memory_type,
+            memory_key=record.memory_key,
+            value=new_value,
+            summary=new_summary or record.summary,
+            scope_type=record.scope_type,
+            truth_classification=record.truth_classification,
+            status="active",
+            creation_mechanism="correction",
+            supersedes_id=record.id,
+            created_by=identity_id or record.created_by,
+        )
+        db.session.add(new_record)
+        db.session.flush()
+
+        # Add provenance for the correction
+        prov = MemoryProvenance(
+            memory_id=new_record.id,
+            provenance_source="memory_correction",
+            provenance_role="correction",
+            creation_mechanism="correction",
+        )
+        db.session.add(prov)
+        db.session.commit()
+
+        return jsonify({
+            "success": True,
+            "data": _memory_record_to_dict(new_record, include_id=True),
+            "superseded_id": record.id,
+        })
+
+    except Exception:
+        db.session.rollback()
+        logger.exception("Failed to update memory entry %s", entry_id)
+        return jsonify({"success": False, "error": "Internal error"}), 500
