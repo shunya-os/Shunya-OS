@@ -654,3 +654,59 @@ def update_memory(entry_id: int):
         db.session.rollback()
         logger.exception("Failed to update memory entry %s", entry_id)
         return jsonify({"success": False, "error": "Internal error"}), 500
+
+
+@memory_bp.route("/export", methods=["GET"])
+@require_permission("ai.edit_memory")
+def export_memory():
+    """Export all active memory entries as portable JSON.
+
+    GET /api/v1/memory/export
+
+    Returns a provider-independent JSON array of memory entries with
+    key, content, memory_type, confidence, timestamp, scope_type,
+    truth_classification and provenance. Filtered by current tenant scope.
+    Suitable for backup, portability and migration.
+    """
+    if not _require_auth():
+        return jsonify({"success": False, "error": "Authentication required"}), 401
+
+    try:
+        from app.memory.models import MemoryRecord
+        from app import db
+
+        query = MemoryRecord.query.filter(
+            MemoryRecord.status.in_(["active", "confirmed"])
+        )
+        query = _apply_tenant_filter(query)
+        records = query.order_by(MemoryRecord.created_at.desc()).all()
+
+        entries = []
+        from datetime import datetime, timezone
+        for r in records:
+            entry = {
+                "key": r.memory_key,
+                "value": r.value,
+                "memory_type": r.memory_type,
+                "summary": r.summary,
+                "confidence": r.confidence or 0.9,
+                "scope_type": r.scope_type,
+                "truth_classification": r.truth_classification,
+                "created_at": r.created_at.isoformat() if r.created_at else None,
+                "status": r.status,
+            }
+            entries.append(entry)
+
+        return jsonify({
+            "success": True,
+            "data": {
+                "entries": entries,
+                "total": len(entries),
+                "format_version": 1,
+                "exported_at": datetime.now(timezone.utc).isoformat(),
+            },
+        })
+
+    except Exception:
+        logger.exception("Failed to export memory")
+        return jsonify({"success": False, "error": "Internal error"}), 500
