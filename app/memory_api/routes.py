@@ -53,12 +53,23 @@ def _memory_record_to_dict(r, include_id=False):
 
 
 def _apply_tenant_filter(query):
-    """Apply tenant isolation to a query, if a tenant_id is available."""
+    """Apply tenant isolation to a query — ALWAYS ON.
+
+    When a tenant/org is available (current_org_id), filters to records
+    belonging to that tenant. When no tenant is selected (personal scope),
+    restricts to records with NULL tenant_id (unscoped/unowned legacy records)
+    — NEVER returns all org-scoped records across tenants.
+
+    This is an always-on security guard. A missing org selection is treated as
+    the most restrictive scope, not as a bypass.
+    """
     tenant_id = _tenant_id()
+    from app.memory.models import MemoryRecord
     if tenant_id is not None:
-        from app.memory.models import MemoryRecord
         return query.filter(MemoryRecord.tenant_id == tenant_id)
-    return query
+    # No org selected — restrict to unscoped legacy records only.
+    # This prevents cross-tenant data access when the session has no org.
+    return query.filter(MemoryRecord.tenant_id.is_(None))
 
 
 def _get_runtime_memory():
@@ -207,13 +218,11 @@ def get_memory_entry(entry_id: int):
     try:
         from app.memory.models import MemoryRecord, MemoryProvenance
 
-        record = MemoryRecord.query.get(entry_id)
+        # Tenant-scoped lookup: never use unscoped .get()
+        query = MemoryRecord.query.filter(MemoryRecord.id == entry_id)
+        query = _apply_tenant_filter(query)
+        record = query.first()
         if not record:
-            return jsonify({"success": False, "error": "Memory entry not found"}), 404
-
-        # Tenant isolation
-        tenant_id = _tenant_id()
-        if tenant_id is not None and record.tenant_id is not None and record.tenant_id != tenant_id:
             return jsonify({"success": False, "error": "Memory entry not found"}), 404
 
         # Base entry data
@@ -338,13 +347,11 @@ def delete_memory_entry(entry_id: int):
         from app.memory.models import MemoryRecord
         from app import db
 
-        record = MemoryRecord.query.get(entry_id)
+        # Tenant-scoped lookup: never use unscoped .get()
+        query = MemoryRecord.query.filter(MemoryRecord.id == entry_id)
+        query = _apply_tenant_filter(query)
+        record = query.first()
         if not record:
-            return jsonify({"success": False, "error": "Memory entry not found"}), 404
-
-        # Tenant isolation
-        tenant_id = _tenant_id()
-        if tenant_id is not None and record.tenant_id is not None and record.tenant_id != tenant_id:
             return jsonify({"success": False, "error": "Memory entry not found"}), 404
 
         # Soft-delete: set status to archived
@@ -376,8 +383,10 @@ def get_provenance(memory_id: int):
     try:
         from app.memory.models import MemoryRecord, MemoryProvenance
 
-        # Verify the memory entry exists and is tenant-scoped
-        record = MemoryRecord.query.get(memory_id)
+        # Tenant-scoped lookup: never use unscoped .get()
+        query = MemoryRecord.query.filter(MemoryRecord.id == memory_id)
+        query = _apply_tenant_filter(query)
+        record = query.first()
         if not record:
             return jsonify({"success": False, "error": "Memory entry not found"}), 404
 
@@ -447,11 +456,19 @@ def memory_health():
         from app.memory.models import MemoryRecord
 
         tenant_id = _tenant_id()
+        # Total count: tenant-scoped when org is selected, unscoped-legacy-only otherwise
         q = MemoryRecord.query
+        if tenant_id is not None:
+            q = q.filter(MemoryRecord.tenant_id == tenant_id)
+        else:
+            q = q.filter(MemoryRecord.tenant_id.is_(None))
         db_counts["total"] = q.count()
+
         active_q = MemoryRecord.query.filter_by(status="active")
         if tenant_id is not None:
             active_q = active_q.filter_by(tenant_id=tenant_id)
+        else:
+            active_q = active_q.filter(MemoryRecord.tenant_id.is_(None))
         db_counts["active"] = active_q.count()
     except Exception:
         db_counts = {"active": 0, "total": 0, "error": "memory_records table unavailable"}
