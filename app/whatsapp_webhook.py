@@ -25,10 +25,14 @@ logger = logging.getLogger(__name__)
 
 
 def verify_whatsapp_signature(payload: bytes, signature: str) -> bool:
-    """Verify WhatsApp webhook signature if verify_token is configured."""
+    """Verify WhatsApp webhook signature.
+
+    Fail-closed: when WHATSAPP_VERIFY_TOKEN is not configured, all requests
+    are refused. A configured token is required for the webhook to operate.
+    """
     token = os.getenv("WHATSAPP_VERIFY_TOKEN", "")
     if not token:
-        return True
+        return False
     expected = hmac.new(token.encode(), payload, hashlib.sha256).hexdigest()
     return hmac.compare_digest(f"sha256={expected}", signature)
 
@@ -157,11 +161,18 @@ def handle_whatsapp_incoming(payload: dict) -> tuple:
 
 
 def handle_whatsapp_verification() -> tuple:
-    """Handle WhatsApp webhook verification (GET request)."""
+    """Handle WhatsApp webhook verification (GET request).
+
+    Fail-closed: WHATSAPP_VERIFY_TOKEN must be set in environment or the
+    webhook refuses verification. No hardcoded fallback token exists.
+    """
     mode = request.args.get("hub.mode", "")
     token = request.args.get("hub.verify_token", "")
     challenge = request.args.get("hub.challenge", "")
-    verify_token = os.getenv("WHATSAPP_VERIFY_TOKEN", "shunya_verify_2026")
+    verify_token = os.getenv("WHATSAPP_VERIFY_TOKEN", "")
+    if not verify_token:
+        logger.warning("WhatsApp webhook verification blocked: WHATSAPP_VERIFY_TOKEN not configured")
+        return jsonify({"error": "Webhook not configured"}), 403
     if mode == "subscribe" and token == verify_token:
         return challenge, 200
     return jsonify({"error": "Verification failed"}), 403
