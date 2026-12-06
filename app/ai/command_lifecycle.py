@@ -132,8 +132,9 @@ def create_execution_for_command(
     """Record a durable Outcome for a meaningful AI command.
 
     Consequential commands are recorded as ``awaiting_approval`` with no task
-    and no execution claim; benign commands are recorded as ``accepted`` with a
-    tracking task. Returns a dict describing what was (and was not) created.
+    and no execution claim; a real ApprovalRequest is also created. Benign
+    commands are recorded as ``accepted`` with a tracking task. Returns a dict
+    describing what was (and was not) created.
     """
     from app import db
     from app.execution.models import Outcome
@@ -162,8 +163,6 @@ def create_execution_for_command(
 
     outcome = Outcome(
         outcome_id=outcome_id,
-        # No synthetic identity: an outcome with neither a canonical identity
-        # nor a tenant is not persisted under the placeholder "0".
         identity_id=str(identity_id or tenant_id or ""),
         intention=user_message[:500],
         state=state,
@@ -190,8 +189,32 @@ def create_execution_for_command(
         },
     )
 
-    # Create a tracking task ONLY for non-consequential commands. A
-    # consequential command must never appear "in progress" before approval.
+    # Create a real ApprovalRequest for consequential commands
+    approval_id = None
+    if consequential and tenant_id:
+        try:
+            from app.finance.controls import ApprovalRequest as FinApproval
+            ar = FinApproval(
+                organization_id=tenant_id,
+                doc_type="ai_command",
+                doc_id=outcome.id,
+                policy_id="ai_consequential",
+                amount=0,
+                status="pending",
+                requested_by=identity_id or "system",
+                reason=outcome_id,  # reference to link back
+            )
+            db.session.add(ar)
+            db.session.flush()
+            approval_id = ar.id
+            logger.info(
+                "Approval request %d created for consequential outcome %s",
+                ar.id, outcome_id,
+            )
+        except Exception as e:
+            logger.warning("Could not create approval request: %s", e)
+
+    # Create a tracking task ONLY for non-consequential commands
     task_id = None
     if not consequential:
         try:
@@ -269,5 +292,7 @@ def create_execution_for_command(
         "stage": stage,
         "consequential": consequential,
         "requires_approval": consequential,
+        "approval_id": approval_id if consequential else None,
+        "approval_url": f"/api/v1/ai/approvals/{approval_id}" if approval_id else None,
         "drilldown": f"/api/v1/outcomes/{outcome_id}",
     }

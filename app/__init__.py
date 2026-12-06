@@ -1352,6 +1352,10 @@ def create_app(config_override: dict | None = None):
     from app.ai.routes import ai_bp
     app.register_blueprint(ai_bp)
 
+    # AI Command Approval Routes (Stage 5)
+    from app.ai.approval_routes import ai_approval_bp
+    app.register_blueprint(ai_approval_bp)
+
     # Universal capability registry (ZG-03 B2 add-on) — provider-neutral
     # capability status, execution and diagnostics for text/image/speech/
     # video/embeddings/research.
