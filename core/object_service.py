@@ -242,29 +242,33 @@ class ObjectService:
 
     def get_by_type(self, object_type: str, organization_id: int,
                     identity_id: Optional[str] = None,
-                    limit: int = 100, offset: int = 0) -> list:
+                    limit: int = 100, offset: int = 0,
+                    classification: Optional[str] = None) -> list:
         """List objects by type within the caller's authorized workspaces."""
         from sqlalchemy import bindparam, text
         authorized = self._authorized_scope(identity_id, organization_id,
                                             "get_by_type")
-        stmt = text("""
+        class_clause = "AND classification = :classification" if classification else ""
+        stmt = text(f"""
                 SELECT * FROM sh_objects
                 WHERE object_type = :object_type
                 AND organization_id = :org_id
                 AND workspace_id IN :ws_ids
                 AND is_deleted = false
+                {class_clause}
                 ORDER BY updated_at DESC LIMIT :lim OFFSET :off
             """).bindparams(bindparam("ws_ids", expanding=True))
-        rows = self.db.session.execute(
-            stmt,
-            {"object_type": object_type, "org_id": organization_id,
-             "ws_ids": list(authorized), "lim": limit, "off": offset},
-        ).all()
+        params = {"object_type": object_type, "org_id": organization_id,
+                  "ws_ids": list(authorized), "lim": limit, "off": offset}
+        if classification:
+            params["classification"] = classification
+        rows = self.db.session.execute(stmt, params).all()
         return [self._row_to_dict(r) for r in rows]
 
     def list_authorized(self, organization_id: int,
                         identity_id: Optional[str] = None,
                         status: Optional[str] = None,
+                        classification: Optional[str] = None,
                         limit: int = 100, offset: int = 0) -> list:
         """List every object the identity is authorized to read, by recency.
 
@@ -277,6 +281,7 @@ class ObjectService:
         from sqlalchemy import bindparam, text
         authorized = self._authorized_scope(identity_id, organization_id,
                                             "list_authorized")
+        class_clause = "AND classification = :classification" if classification else ""
         status_clause = "AND status = :status" if status else ""
         stmt = text(f"""
                 SELECT * FROM sh_objects
@@ -284,12 +289,15 @@ class ObjectService:
                 AND workspace_id IN :ws_ids
                 AND is_deleted = false
                 {status_clause}
+                {class_clause}
                 ORDER BY updated_at DESC LIMIT :lim OFFSET :off
             """).bindparams(bindparam("ws_ids", expanding=True))
         params = {"org_id": organization_id, "ws_ids": list(authorized),
                   "lim": limit, "off": offset}
         if status:
             params["status"] = status
+        if classification:
+            params["classification"] = classification
         rows = self.db.session.execute(stmt, params).all()
         return [self._row_to_dict(r) for r in rows]
 

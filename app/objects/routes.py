@@ -271,15 +271,19 @@ def list_by_type(object_type):
 
     ``total`` is the exact count for the type from the canonical service (not
     ``len(objects)``), so a truncated page cannot be mistaken for a full list.
+
+    Optional query parameter: ?classification=personal|business|shared|...
     """
     identity_id, organization_id, error = _read_context()
     if error:
         return error
     limit, offset = _requested_limit(), _requested_offset()
+    classification = request.args.get("classification", "").strip() or None
     svc = get_object_service()
     try:
         objects = svc.get_by_type(object_type, organization_id=organization_id,
-                                  identity_id=identity_id, limit=limit, offset=offset)
+                                  identity_id=identity_id, limit=limit, offset=offset,
+                                  classification=classification)
         counts = svc.count_by_type(organization_id=organization_id,
                                    identity_id=identity_id)
     except OwnershipContextError as exc:
@@ -311,6 +315,7 @@ def collection():
         return error
     limit, offset = _requested_limit(), _requested_offset()
     query = (request.args.get("q") or "").strip()
+    classification = request.args.get("classification", "").strip() or None
     svc = get_object_service()
     try:
         if query:
@@ -319,6 +324,7 @@ def collection():
         else:
             objects = svc.list_authorized(organization_id=organization_id,
                                           identity_id=identity_id,
+                                          classification=classification,
                                           limit=limit, offset=offset)
     except OwnershipContextError as exc:
         return _deny(exc)
@@ -714,3 +720,75 @@ def set_classification(object_id):
     except Exception:
         logger.exception("Failed to update classification for object %s", object_id)
         return jsonify({"success": False, "error": "Internal error"}), 500
+
+
+@objects_bp.route("/classification", methods=["PUT"])
+@require_permission("admin.manage_roles")
+def bulk_set_classification():
+    """Set classification on multiple objects at once.
+
+    PUT /api/v1/objects/classification
+    {"object_ids": [1, 2, 3], "classification": "business"}
+
+    Returns per-object results with success/failure count.
+    Only objects the caller can read are modified (others are silently skipped).
+    """
+    identity_id, organization_id, error = _read_context()
+    if error:
+        return error
+    data = request.get_json(silent=True) or {}
+    classification = (data.get("classification") or "").strip().lower()
+    object_ids = data.get("object_ids", [])
+
+    if classification not in VALID_CLASSIFICATIONS:
+        return jsonify({
+            "success": False,
+            "error": f"Invalid classification '{classification}'.",
+        }), 400
+    if not object_ids or not isinstance(object_ids, list):
+        return jsonify({"success": False, "error": "object_ids must be a non-empty list"}), 400
+
+    from app.objects.legacy_models import ShunyaObject
+    from app.models import ActivityLog
+    from app import db
+    import logging
+    logger = logging.getLogger(__name__)
+
+    svc = get_object_service()
+    results = []
+    errors = 0
+    for obj_id in object_ids:
+        try:
+            obj = _resolve_object_for_read(str(obj_id), svc, identity_id, organization_id)
+            if not obj:
+                errors += 1
+                results.append({"id": obj_id, "success": False, "reason": "Not found"})
+                continue
+            record = ShunyaObject.query.get(obj["id"])
+            if not record:
+                errors += 1
+                results.append({"id": obj_id, "success": False, "reason": "Not found"})
+                continue
+            old_classification = record.classification or "unclassified"
+            record.classification = classification
+            # Audit
+            log = ActivityLog(
+                organization_id=organization_id or 0,
+                identity_id=identity_id or "",
+                action="classification.change",
+                entity_type="shunya_object",
+                entity_id=obj.get("id"),
+                details={"from": old_classification, "to": classification, "object_id": obj.get("object_id")},
+            )
+            db.session.add(log)
+            results.append({"id": obj_id, "success": True, "object_id": obj.get("object_id")})
+        except Exception:
+            errors += 1
+            results.append({"id": obj_id, "success": False, "reason": "Error"})
+
+    db.session.commit()
+
+    return jsonify({
+        "success": errors == 0,
+        "data": {"results": results, "total": len(object_ids), "errors": errors},
+    })
