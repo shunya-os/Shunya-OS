@@ -220,11 +220,28 @@ def ai_analyze():
 
     identity_id = session.get("identity_id")
 
-    # 1. Build company context from database
+    # Resolve the active workspace for data-scoped context retrieval.
+    # Personal/org workspace resolution is strict: ambiguous or invalid
+    # workspace -> no-data rather than identity-wide retrieval.
+    context_workspace_id = None  # fail-closed default
+    try:
+        from app.authz.workspace_context import resolve_current_workspace
+        org_id = session.get("current_org_id")
+        if org_id:
+            ws_id = resolve_current_workspace(identity_id, org_id)
+            context_workspace_id = str(ws_id) if ws_id else None
+        # Personal scope (no org): user_workspaces resolution could be added
+        # here; for now a safe no-data is returned.
+    except Exception as e:
+        logger.info("ai_analyze: workspace resolution failed for %s org=%s: %s",
+                     identity_id, session.get("current_org_id"), e)
+        context_workspace_id = None
+
+    # 1. Build company context from database (workspace-scoped; fail-closed)
     try:
         from app.search.context import build_context
 
-        company_context = build_context(identity_id or "")
+        company_context = build_context(identity_id or "", workspace_id=context_workspace_id)
     except Exception as e:
         logger.warning(f"build_context failed: {e}")
         company_context = "No business data available."

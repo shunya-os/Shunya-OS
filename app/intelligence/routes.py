@@ -493,11 +493,11 @@ def api_ask():
             company_evidence.append({
                 "content": f"Memory ({len(mems)} items): {' | '.join(mem_details)}",
                 "source": "company_db/memory_records",
-                "semantic": "FACT",
-                "classification": "company_truth",
+                "semantic": "MEMORY",
+                "classification": "memory",
                 "confidence": 0.90,
             })
-            evidence_semantic_states.add("FACT")
+            evidence_semantic_states.add("MEMORY")
             has_company_data = True
     except Exception as exc:
         logger.warning("Failed to query memory_records: %s", exc)

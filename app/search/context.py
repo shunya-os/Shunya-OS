@@ -27,39 +27,47 @@ TYPE_LABELS = {
 }
 
 
-def build_context(identity_id: str) -> str:
-    """Query sh_objects for ALL objects owned by the identity.
+def build_context(identity_id: str, workspace_id: str | None = None) -> str:
+    """Query sh_objects for objects visible in the specified workspace.
+
+    workspace_id is REQUIRED for proper data isolation. When None, the function
+    returns a safe empty response — the caller is responsible for establishing
+    workspace context before calling. NEVER falls back to identity-wide retrieval.
 
     Returns a plain-text context string like:
         Your business data:
         - 135 invoices: $12,600 paid, 3 overdue
-        - 80 proposals: $127K pipeline
-        - 82 contacts
-        - 135 tasks: 3 completed, 120 active
+        ...
 
-    Recent activity:
-        - INV-NovaWorks: $3,200 overdue
-        - Proposal for GlobalTech: sent
+    Returns a no-data message when workspace_id is not provided.
     """
     if not identity_id:
         return "No identity ID provided — no business data available."
+
+    # Fail closed: workspace_id is required for scoped data isolation.
+    # Callers that cannot resolve a workspace must present no-data rather than
+    # retrieving across all workspaces.
+    if not workspace_id:
+        logger.info("build_context called without workspace_id for identity %s "
+                     "-- returning no-data (caller must resolve workspace)", identity_id)
+        return "No business data available for the current workspace."
 
     try:
         from app import db
         from sqlalchemy import text
 
-        # 1. Fetch ALL objects for this identity
         rows = db.session.execute(
             text(
                 """
                 SELECT object_id, object_type, name, status, data, created_at, updated_at
                 FROM sh_objects
-                WHERE created_by = :identity_id
+                WHERE workspace_id = :workspace_id
+                  AND created_by = :identity_id
                   AND is_deleted = false
                 ORDER BY updated_at DESC
                 """
             ),
-            {"identity_id": identity_id},
+            {"workspace_id": workspace_id, "identity_id": identity_id},
         ).fetchall()
     except Exception as e:
         logger.warning(f"build_context query failed: {e}")
@@ -192,7 +200,19 @@ def build_context(identity_id: str) -> str:
 
     # 4. Recent activity (last 7 days)
     week_ago = datetime.now(timezone.utc) - timedelta(days=7)
-    recent = [o for o in rows if o.updated_at and o.updated_at >= week_ago]
+    recent = []
+    for o in rows:
+        updated = o.updated_at
+        if updated:
+            if isinstance(updated, str):
+                try:
+                    updated = datetime.fromisoformat(updated)
+                except (ValueError, TypeError):
+                    continue
+            if updated.tzinfo is None:
+                updated = updated.replace(tzinfo=timezone.utc)
+            if updated >= week_ago:
+                recent.append(o)
     if recent:
         lines.append("")
         lines.append("Recent activity:")
