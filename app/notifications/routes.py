@@ -204,26 +204,70 @@ def send_notification():
     if not target_identity:
         return jsonify({"error": "No identity specified"}), 400
 
+    # Cross-tenant check: the caller cannot send notifications to an identity
+    # belonging to a different organization unless explicitly authorized.
+    # This prevents one tenant from spamming another tenant's members.
+    caller_org = session.get("current_org_id")
+    if target_identity and target_identity != identity_id and caller_org:
+        from app.models import OrgMember
+        target_member = OrgMember.query.filter_by(
+            identity_id=target_identity, is_active=True
+        ).first()
+        if target_member and target_member.organization_id != caller_org:
+            logger.warning(
+                "Cross-tenant notification blocked: caller=%s org=%s target=%s",
+                identity_id, caller_org, target_identity,
+            )
+            return jsonify({"error": "Cannot send notifications across organizations"}), 403
+
     title = data.get("title", "SHUNYA")
     body = data.get("body", "")
     url = data.get("url", "/")
     tag = data.get("tag", "general")
     save_notification = data.get("save_notification", True)
 
-    # Save in-app notification record
-    if save_notification:
-        notif = NotificationRecord(
-            identity_id=target_identity,
-            notification_type=tag,
-            title=title,
-            body=body,
-            object_id=url.split("/")[-1] if "/" in url else None,
-            is_read=False,
-        )
-        db.session.add(notif)
-        db.session.commit()
+    from app.notifications.preference_service import should_notify
 
-    # Send to all active push subscriptions
+    # Save in-app notification record (respect preferences)
+    if save_notification:
+        pref_ok = should_notify(
+            target_identity, tag, "in-app",
+            tenant_id=session.get("current_org_id"),
+        )
+        if pref_ok:
+            notif = NotificationRecord(
+                identity_id=target_identity,
+                notification_type=tag,
+                title=title,
+                body=body,
+                object_id=url.split("/")[-1] if "/" in url else None,
+                is_read=False,
+            )
+            db.session.add(notif)
+            db.session.commit()
+        else:
+            logger.info(
+                "In-app notification suppressed for %s (tag=%s, preference disabled)",
+                target_identity, tag,
+            )
+
+    # Send to all active push subscriptions (respect preferences)
+    push_ok = should_notify(
+        target_identity, tag, "push",
+        tenant_id=session.get("current_org_id"),
+    )
+    if not push_ok:
+        logger.info(
+            "Push notification suppressed for %s (tag=%s, preference disabled)",
+            target_identity, tag,
+        )
+        return jsonify({
+            "success": True,
+            "sent": 0,
+            "total_subs": 0,
+            "message": "Push notifications disabled by user preference.",
+        })
+
     subs = PushSubscription.query.filter_by(
         identity_id=target_identity, is_active=True
     ).all()
