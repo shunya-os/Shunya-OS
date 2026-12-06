@@ -85,11 +85,34 @@ def get_webhook_info(token: str) -> dict:
 
 
 def set_telegram_webhook(token: str, url: str) -> tuple[bool, str]:
-    """Register or update the Telegram webhook URL."""
-    data = _bot_api("setWebhook", token, {"url": url, "max_connections": 40})
+    """Register or update the Telegram webhook URL.
+
+    Includes a secret_token derived from the bot token so that incoming
+    webhook requests can be authenticated via the
+    X-Telegram-Bot-Api-Secret-Token header.
+    """
+    secret = _webhook_secret(token)
+    data = _bot_api("setWebhook", token, {
+        "url": url,
+        "max_connections": 40,
+        "secret_token": secret,
+    })
     if data.get("ok"):
         return True, url
     return False, data.get("description", str(data))
+
+
+def _webhook_secret(bot_token: str) -> str:
+    """Derive a webhook secret token from the bot token.
+
+    Uses a server-side key so the secret is deterministic per bot token
+    and does not require additional storage. The server key is set via
+    TELEGRAM_WEBHOOK_SECRET_SALT env var, defaulting to a constant
+    (change in production).
+    """
+    import hashlib
+    salt = os.getenv("TELEGRAM_WEBHOOK_SECRET_SALT", "shunya-telegram-webhook-v1")
+    return hashlib.sha256(f"{bot_token}:{salt}".encode()).hexdigest()[:32]
 
 
 def delete_webhook(token: str) -> tuple[bool, str]:

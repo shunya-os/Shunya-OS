@@ -1328,6 +1328,17 @@ def settings_fields_add():
 
 @main.route("/telegram/webhook", methods=["POST"])
 def telegram_webhook():
+    # ── Authentication: verify X-Telegram-Bot-Api-Secret-Token ──
+    from app.services import get_telegram_token, _webhook_secret
+    bot_token = get_telegram_token()
+    if not bot_token:
+        return jsonify({"error": "Webhook not configured"}), 403
+    received_secret = request.headers.get("X-Telegram-Bot-Api-Secret-Token", "")
+    expected_secret = _webhook_secret(bot_token)
+    if not received_secret or received_secret != expected_secret:
+        logger.warning("Telegram webhook rejected: invalid or missing secret token")
+        return jsonify({"error": "Unauthorized"}), 403
+
     from app.services import parse_inquiry_text
 
     payload = request.get_json(silent=True) or {}
