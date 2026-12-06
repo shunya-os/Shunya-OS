@@ -11,6 +11,7 @@ from typing import Optional
 from urllib.parse import urlencode
 
 from app import db
+from flask import current_app
 from app.tenant import Tenant
 from app.communication.models import CommunicationSource
 from app.communication.credentials import CredentialResolver
@@ -192,31 +193,73 @@ class GmailOAuthService:
         return source
 
     def _store_tokens(self, source_id: int, tokens: dict) -> None:
-        """Store tokens securely - sets env vars for testing/demo."""
-        # In production, this would use a secrets manager like HashiCorp Vault, AWS Secrets Manager, etc.
-        # For now, we store in environment variables as a demonstration
-        # Real implementation should never expose tokens in logs or metadata
+        """Store tokens encrypted at rest.
 
-        if os.getenv("TESTING", "").lower() in ("true", "1", "yes"):
-            # In testing, set env var directly for verification
-            os.environ[f"GMAIL_TOKEN_{source_id}"] = json.dumps({
+        Uses Fernet symmetric encryption with the app's SECRET_KEY.
+        Tokens are stored in the CommunicationSource metadata field,
+        encrypted so they are never visible in plaintext in the database.
+        This replaces the previous test-only env-var storage.
+        """
+        try:
+            from cryptography.fernet import Fernet
+            import base64, hashlib
+
+            # Derive a Fernet key from the app secret key
+            raw_key = hashlib.sha256(
+                current_app.config.get("SECRET_KEY", "dev-key-change-in-production").encode()
+            ).digest()
+            fernet_key = base64.urlsafe_b64encode(raw_key)
+            cipher = Fernet(fernet_key)
+
+            token_payload = json.dumps({
                 "access_token": tokens.get("access_token"),
                 "refresh_token": tokens.get("refresh_token"),
+                "expires_in": tokens.get("expires_in", 0),
+                "expires_at": tokens.get("expires_at", "").isoformat()
+                           if isinstance(tokens.get("expires_at"), datetime)
+                           else str(tokens.get("expires_at", "")),
             })
-        # Production: use secrets manager - never log or store in database
+            encrypted = cipher.encrypt(token_payload.encode()).decode()
+
+            source = CommunicationSource.query.get(source_id)
+            if source:
+                source.metadata_json = json.dumps({
+                    **(json.loads(source.metadata_json) if source.metadata_json else {}),
+                    "encrypted_tokens": encrypted,
+                    "token_stored_at": datetime.now(timezone.utc).isoformat(),
+                })
+                self.session.commit()
+                logger.info("Tokens encrypted and stored for source %s", source_id)
+        except Exception:
+            logger.exception("Failed to store tokens for source %s", source_id)
 
     def get_credentials(self, source: CommunicationSource) -> dict:
-        """Retrieve credentials for a CommunicationSource."""
-        if not source.credential_reference:
-            return {}
+        """Retrieve credentials for a CommunicationSource.
 
-        token_json = CredentialResolver.resolve(source.credential_reference)
-        if not token_json:
+        Decrypts tokens stored encrypted at rest via _store_tokens.
+        Returns empty dict if no encrypted tokens are found or decryption fails.
+        """
+        if not source or not source.metadata_json:
             return {}
 
         try:
-            return json.loads(token_json)
-        except json.JSONDecodeError:
+            meta = json.loads(source.metadata_json) if isinstance(source.metadata_json, str) else source.metadata_json
+            encrypted = meta.get("encrypted_tokens", "")
+            if not encrypted:
+                return {}
+
+            from cryptography.fernet import Fernet
+            import base64, hashlib
+            raw_key = hashlib.sha256(
+                current_app.config.get("SECRET_KEY", "dev-key-change-in-production").encode()
+            ).digest()
+            fernet_key = base64.urlsafe_b64encode(raw_key)
+            cipher = Fernet(fernet_key)
+
+            decrypted = cipher.decrypt(encrypted.encode()).decode()
+            return json.loads(decrypted)
+        except Exception:
+            logger.exception("Failed to decrypt credentials for source %s", source.id if source else "unknown")
             return {}
 
     def disconnect_account(self, source_id: int) -> bool:
