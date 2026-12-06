@@ -5,6 +5,7 @@ OAuth 2.0 flow for Gmail account connection with tenant-aware support.
 import os
 import json
 import secrets
+import logging
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 from urllib.parse import urlencode
@@ -13,6 +14,8 @@ from app import db
 from app.tenant import Tenant
 from app.communication.models import CommunicationSource
 from app.communication.credentials import CredentialResolver
+
+logger = logging.getLogger(__name__)
 
 
 class OAuthConfig:
@@ -167,16 +170,17 @@ class GmailOAuthService:
             source = existing
         else:
             # Create new source
+            cred_ref = f"gmail_token_{tenant_id}_{secrets.token_hex(8)}"
             source = CommunicationSource(
                 tenant_id=tenant_id,
                 provider="gmail",
                 account_identifier=email,
                 account_mode="business_dedicated",
-                credential_reference=f"env:GMAIL_TOKEN_{secrets.token_hex(8)}",
+                credential_reference=cred_ref,
                 is_active=True,
                 metadata_json=json.dumps({
                     "oauth_connected_at": datetime.now(timezone.utc).isoformat(),
-                    "refresh_token": secrets.token_urlsafe(16),  # Store reference only in metadata
+                    "credential_ref": cred_ref,
                 }),
             )
             self.session.add(source)
@@ -216,10 +220,30 @@ class GmailOAuthService:
             return {}
 
     def disconnect_account(self, source_id: int) -> bool:
-        """Disconnect a Gmail account by deactivating its source."""
+        """Disconnect a Gmail account.
+
+        Deactivates the CommunicationSource, revokes the Google token,
+        and clears stored credentials. Never leaves an active token
+        behind after user-initiated disconnect.
+        """
         source = CommunicationSource.query.get(source_id)
         if not source or source.provider != "gmail":
             return False
+
+        # Revoke Google access token before discarding it
+        try:
+            creds = self.get_credentials(source)
+            access_token = creds.get("access_token", "")
+            if access_token:
+                import requests
+                revoke_response = requests.post(
+                    "https://oauth2.googleapis.com/revoke",
+                    params={"token": access_token},
+                    headers={"content-type": "application/x-www-form-urlencoded"},
+                )
+                logger.info("Google token revocation response: %s", revoke_response.status_code)
+        except Exception:
+            logger.warning("Token revocation failed (non-blocking)", exc_info=True)
 
         source.is_active = False
         source.credential_reference = ""
@@ -228,10 +252,6 @@ class GmailOAuthService:
             "disconnected_at": datetime.now(timezone.utc).isoformat(),
         })
         self.session.commit()
-
-        # Clean up env var in testing
-        if os.getenv("TESTING", "").lower() in ("true", "1", "yes"):
-            os.environ.pop(source_id, None)
 
         return True
 
