@@ -297,6 +297,17 @@ The following behaviours are constitutionally forbidden:
 
 ---
 
+## Part VIII — Autonomous Development Mandate (2026-11-09)
+
+**Authority:** Founder Master Autonomous Development Directive.
+**Stage 1 (H-01/H-02/H-03):** Implemented and locally verified. Commit `670e945`.
+**Current milestone:** Stage 2 — Personal/business data plane integrity.
+**Replaces:** None. Supplement only.
+
+The Founder has authorised continuous autonomous development from G1.36 Stage 1 through to public-launch readiness. Hermes may commit and push verified development work within the governance safeguards in §11 of the master directive. All pre-existing constitutional rules (especially Part V-A Product Truth Over Green Checks) remain binding.
+
+---
+
 ## Cross-Reference: Engineering ↔ Pattern Language
 
 | Engineering Act | Governing Pattern(s) |
