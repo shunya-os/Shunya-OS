@@ -118,35 +118,62 @@ class TestInvoices:
 
 
 class TestTelegramWebhook:
-    def test_happy_path(self, client):
-        r = client.post("/telegram/webhook", json={
-            "message": {"text": "3 nights Bali for 2 adults honeymoon", "chat": {"id": "12345"}},
-        })
+    _TOKEN = "test-bot-token-routes"
+    _SECRET = None
+
+    @classmethod
+    def _expected_secret(cls) -> str:
+        if cls._SECRET is None:
+            import hashlib
+            cls._SECRET = hashlib.sha256(
+                f"{cls._TOKEN}:shunya-telegram-webhook-v1".encode()
+            ).hexdigest()[:32]
+        return cls._SECRET
+
+    def _auth_headers(self) -> dict:
+        return {"X-Telegram-Bot-Api-Secret-Token": self._expected_secret()}
+
+    def test_happy_path(self, client, monkeypatch):
+        monkeypatch.setenv("TELEGRAM_BOT_TOKEN", self._TOKEN)
+        r = client.post("/telegram/webhook",
+            headers=self._auth_headers(),
+            json={
+                "message": {"text": "3 nights Bali for 2 adults honeymoon", "chat": {"id": "12345"}},
+            })
         assert r.status_code == 200
         data = r.get_json()
         assert data["method"] == "sendMessage"
         assert "PC" in data["text"]
         assert "Bali" in data["text"]
 
-    def test_empty(self, client):
-        r = client.post("/telegram/webhook", json={
-            "message": {"text": "", "chat": {"id": "1"}},
-        })
+    def test_empty(self, client, monkeypatch):
+        monkeypatch.setenv("TELEGRAM_BOT_TOKEN", self._TOKEN)
+        r = client.post("/telegram/webhook",
+            headers=self._auth_headers(),
+            json={
+                "message": {"text": "", "chat": {"id": "1"}},
+            })
         assert r.status_code == 200
         assert r.get_json()["status"] == "ignored"
 
-    def test_lead_created(self, client):
-        client.post("/telegram/webhook", json={
-            "message": {"text": "Kerala 5 nights 2 adults", "chat": {"id": "999"}},
-        })
+    def test_lead_created(self, client, monkeypatch):
+        monkeypatch.setenv("TELEGRAM_BOT_TOKEN", self._TOKEN)
+        client.post("/telegram/webhook",
+            headers=self._auth_headers(),
+            json={
+                "message": {"text": "Kerala 5 nights 2 adults", "chat": {"id": "999"}},
+            })
         lead = Lead.query.filter_by(phone="999").first()
         assert lead is not None
         assert "Kerala" in (lead.destination or "")
 
-    def test_activity_logged(self, client):
-        client.post("/telegram/webhook", json={
-            "message": {"text": "Goa 3 nights", "chat": {"id": "777"}},
-        })
+    def test_activity_logged(self, client, monkeypatch):
+        monkeypatch.setenv("TELEGRAM_BOT_TOKEN", self._TOKEN)
+        client.post("/telegram/webhook",
+            headers=self._auth_headers(),
+            json={
+                "message": {"text": "Goa 3 nights", "chat": {"id": "777"}},
+            })
         assert ActivityLog.query.filter_by(action="created").count() >= 1
 
 
@@ -187,10 +214,18 @@ class TestAPI:
 
 
 class TestActivitiesAPI:
-    def test_activities_endpoint(self, client):
-        client.post("/telegram/webhook", json={
-            "message": {"text": "test", "chat": {"id": "1"}},
-        })
+    def test_activities_endpoint(self, client, monkeypatch):
+        import hashlib
+        _token = "test-bot-token-act"
+        monkeypatch.setenv("TELEGRAM_BOT_TOKEN", _token)
+        _secret = hashlib.sha256(
+            f"{_token}:shunya-telegram-webhook-v1".encode()
+        ).hexdigest()[:32]
+        client.post("/telegram/webhook",
+            headers={"X-Telegram-Bot-Api-Secret-Token": _secret},
+            json={
+                "message": {"text": "test", "chat": {"id": "1"}},
+            })
         lead = Lead.query.first()
         r = client.get(f"/leads/{lead.id}/activities")
         assert r.status_code == 200

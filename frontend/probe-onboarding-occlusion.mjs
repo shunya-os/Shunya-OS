@@ -14,7 +14,7 @@ if (!/^http:\/\/(127\.0\.0\.1|localhost):\d+$/.test(BASE)) {
 }
 const RUN = Date.now().toString(36).slice(-6);
 const EMAIL = `g121occ-${RUN}@cert.local`;
-const PASSWORD = 'G1.21-occlusion-pw';
+const PASSWORD = process.env.PROBE_PASSWORD || Array.from({length:16},()=>Math.random().toString(36)[2]).join('')+'A1!';
 
 const browser = await chromium.launch();
 try {

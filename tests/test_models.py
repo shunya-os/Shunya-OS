@@ -18,8 +18,15 @@ def test_ui_route_registered(client):
         assert b"SHUNYA" in r.data
 
 
-def test_telegram_webhook_creates_space_free_code(client):
+def test_telegram_webhook_creates_space_free_code(client, monkeypatch):
     """Telegram webhook creates a lead with space-free inquiry code."""
+    import hashlib
+    test_token = "test-bot-token-12345"
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", test_token)
+    expected_secret = hashlib.sha256(
+        f"{test_token}:shunya-telegram-webhook-v1".encode()
+    ).hexdigest()[:32]
+
     from app.models import set_lead_tenant_id
     from app.tenant import Tenant
     from app import db
@@ -28,13 +35,51 @@ def test_telegram_webhook_creates_space_free_code(client):
         db.session.add(t)
         db.session.commit()
         set_lead_tenant_id(t.id)
-    r = client.post('/telegram/webhook', json={
-        "message": {"text": "Hi I am Arjun planning Bali for 2 adults 10 Nov", "chat": {"id": "999"}}
-    })
+    r = client.post('/telegram/webhook',
+        json={
+            "message": {"text": "Hi I am Arjun planning Bali for 2 adults 10 Nov", "chat": {"id": "999"}}
+        },
+        headers={"X-Telegram-Bot-Api-Secret-Token": expected_secret}
+    )
     assert r.status_code == 200
     data = r.get_json()
     assert data['method'] == 'sendMessage'
     assert 'Inquiry logged' in data['text']
+
+
+def test_telegram_webhook_rejects_missing_secret_token(client, monkeypatch):
+    """Telegram webhook must reject requests without the secret token."""
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "test-bot-token-12345")
+    r = client.post('/telegram/webhook', json={
+        "message": {"text": "Hi", "chat": {"id": "999"}}
+    })
+    assert r.status_code == 403
+    data = r.get_json()
+    assert data.get("error") == "Unauthorized"
+
+
+def test_telegram_webhook_rejects_invalid_secret_token(client, monkeypatch):
+    """Telegram webhook must reject requests with a wrong secret token."""
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "test-bot-token-12345")
+    r = client.post('/telegram/webhook',
+        json={
+            "message": {"text": "Hi", "chat": {"id": "999"}}
+        },
+        headers={"X-Telegram-Bot-Api-Secret-Token": "this-is-the-wrong-secret"}
+    )
+    assert r.status_code == 403
+    data = r.get_json()
+    assert data.get("error") == "Unauthorized"
+
+
+def test_telegram_webhook_rejects_unconfigured_bot(client):
+    """Telegram webhook must reject when no bot token is configured."""
+    r = client.post('/telegram/webhook', json={
+        "message": {"text": "Hi", "chat": {"id": "999"}}
+    })
+    assert r.status_code == 403
+    data = r.get_json()
+    assert data.get("error") == "Webhook not configured"
 
 
 def test_whatsapp_is_not_exposed(client):

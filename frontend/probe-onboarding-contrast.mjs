@@ -13,7 +13,7 @@ if (!/^http:\/\/(127\.0\.0\.1|localhost):\d+$/.test(BASE)) {
 }
 const RUN = Date.now().toString(36).slice(-6);
 const EMAIL = `g121probe-${RUN}@cert.local`;
-const PASSWORD = 'G1.21-probe-password';
+const PASSWORD = process.env.PROBE_PASSWORD || Array.from({length:16},()=>Math.random().toString(36)[2]).join('')+'A1!';
 
 function lum(rgb) {
   const f = (c) => { const s = c / 255; return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4; };
