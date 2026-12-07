@@ -2,9 +2,11 @@
 
 > **Phase L · System Convergence & Operating System Unification**
 > **Status: CANONICAL — This document is the governing constitution for all SHUNYA OS development.**
-> **Version: 1.0**
+> **Version: 1.1**
+> **Amendment: ADM-001 — Article II replaced pipeline with functional OS Kernel orchestration (2026-12-07, Founder-approved)**
 > **Governed By: [SHUNYA Constitution](../docs/canon/02_shunya_constitution.md) — This document operates within the SHUNYA Constitution's framework. No article herein may contradict the SHUNYA Constitution.**
 > **Governance Authority: [SHUNYA Governance Model](../governance/SHUNYA_GOVERNANCE_MODEL.md) — Amendment process, conflict resolution, and role definitions are governed by the Governance Model.**
+> **Superseded provisions: See [ADM-001](../governance/amendments/ADM-001-execution-architecture.md) for full superseded text.**
 
 ---
 
@@ -55,57 +57,48 @@ This Constitution defines the immutable laws that govern all SHUNYA OS developme
 - The presentation layer (Next.js) owns rendering, layout, interaction, and accessibility.
 - Neither Flask nor the frontend may own business logic.
 
-### §1.3 The pipeline is the only path
+### §1.3 The OS Kernel is the only orchestrator
 
-There is exactly one canonical execution pipeline. Every user action — every intent — flows through it. No alternate paths may be introduced. Any code that bypasses the pipeline is an architectural violation.
+There is exactly one OS Kernel that orchestrates execution. The Kernel composes runtimes functionally based on current state, intent, evidence, permissions and time. No code may introduce an alternate orchestrator that bypasses the OS Kernel. Any code that executes outside Kernel orchestration is an architectural violation.
 
 ---
 
-## Article II — The Canonical Pipeline
+## Article II — OS Kernel Orchestration
 
-The canonical pipeline is the single authoritative execution path for every user action.
+The OS Kernel is the single authoritative orchestrator for every user action. It composes runtimes functionally, not sequentially.
 
-### §2.1 Pipeline definition
+### §2.1 Execution model
 
-```
-Human Intent
-    ↓
-① Intent Resolution      — classify, parameterize, route
-② Identity Resolution    — who is acting
-③ Object Resolution      — which universal object
-④ Knowledge Graph Update — update relationships
-⑤ Memory Update          — store in working/episodic memory
-⑥ Planning Update        — re-evaluate goals and plans
-⑦ Reasoning Update       — infer consequences
-⑧ Execution Update       — execute commitments
-⑨ Automation Evaluation  — evaluate triggers and rules
-⑩ Projection Assembly    — build workspace view
-    ↓
-Workspace Update
-    ↓
-Human
-```
+`Execution = function(State, Intent, Evidence, Time)`
 
-### §2.2 Pipeline invariants
+Where:
+- **State** — current object state, identity, permissions, workspace context
+- **Intent** — resolved user intent (what the human wants to accomplish)
+- **Evidence** — available data, knowledge, provenance, prior outcomes
+- **Time** — temporal context, scheduling, deadlines, sequencing constraints
 
-1. Every intent completes exactly one pipeline pass.
-2. Every runtime in the pipeline receives the pipeline context.
-3. Every runtime may return events that feed back into the pipeline.
-4. No step may be skipped. If a step has no work, it must explicitly declare "no-op."
-5. The pipeline is deterministic for the same input state.
-6. The pipeline produces an execution trace that is queryable by projection_id.
+The function produces a composed set of runtime invocations. Each runtime participates only when relevant to the current intent and state. No runtime is invoked unconditionally.
 
-### §2.3 Pipeline context
+### §2.2 Composition invariants
+
+1. Every intent is resolved by the OS Kernel exactly once.
+2. Every runtime invoked receives the Kernel execution context.
+3. Every runtime may return events that feed back into the Kernel for re-composition.
+4. Runtimes are composed functionally — only relevant runtimes are invoked.
+5. Execution is deterministic for the same input state and intent.
+6. The Kernel produces an execution trace that is queryable by context_id.
+
+### §2.3 Execution context
 
 ```
-PipelineContext {
+ExecutionContext {
     intent_id: str          — unique per action
-    intent: str             — e.g. "talk_to_customer"
+    intent: str             — resolved intent
     parameters: dict        — extracted parameters
     identity_id: str        — resolved actor
-    object_id: str | None   — resolved object (if applicable)
-    trace: List[StepRecord] — populated as pipeline executes
-    state: PipelineState    — RUNNING, COMPLETED, FAILED
+    object_id: str | None   — target object (if applicable)
+    trace: List[InvocationRecord] — populated as runtimes execute
+    state: ExecutionState   — PENDING, COMPOSING, EXECUTING, COMPLETED, FAILED
     started_at: str
     completed_at: str | None
 }
@@ -281,14 +274,14 @@ No operation shall be designed around CRUD. Every operation begins with business
 
 ### §5.1 Intent catalogue
 
-| Intent | Description | Pipeline stages invoked |
-|--------|-------------|----------------------|
-| `talk_to_customer` | Engage with a person or organization | Intent → Identity → Object → Graph → Memory → Plan → Reason → Execute → Automate → Project |
-| `understand_opportunity` | Learn about a potential value exchange | Intent → Identity → Object → Graph → Memory → Reason → Project |
-| `commit_to_follow_up` | Promise future action | Intent → Identity → Object → Graph → Memory → Plan → Execute → Project |
-| `approve_proposal` | Authorize a course of action | Intent → Identity → Object → Graph → Memory → Reason → Execute → Automate → Project |
-| `execute_work` | Perform a defined action | Intent → Identity → Object → Graph → Memory → Plan → Execute → Automate → Integration → Project |
-| `learn_from_outcome` | Incorporate results into knowledge | Intent → Object → Graph → Memory → Reason → Project |
+| Intent | Description | Required runtimes |
+|--------|-------------|-------------------|
+| `talk_to_customer` | Engage with a person or organization | Identity → Object → Graph → Memory → Reason |
+| `understand_opportunity` | Learn about a potential value exchange | Identity → Object → Graph → Memory → Reason |
+| `commit_to_follow_up` | Promise future action | Identity → Object → Memory → Execute |
+| `approve_proposal` | Authorize a course of action | Identity → Object → Memory → Reason → Execute |
+| `execute_work` | Perform a defined action | Identity → Object → Memory → Execute → Integration |
+| `learn_from_outcome` | Incorporate results into knowledge | Object → Graph → Memory → Reason |
 
 ### §5.2 Intent resolution
 
@@ -336,37 +329,37 @@ Replace phase-oriented reporting with a living capability matrix.
 
 ### §7.1 Immediate actions
 
-1. **Create the canonical pipeline** — `core/runtime_pipeline/` — the single execution path
+1. **Create the OS Kernel** — `core/kernel/orchestrator.py` — the functional composition engine that wires runtimes
 2. **Create the OS kernel** — `core/os.py` — the bootstrap that wires all runtimes
 3. **Implement the Intent Runtime** — `core/intent/` — intent resolution
 4. **Wire all runtimes** — each runtime registers with the OS kernel
-5. **Produce traces** — every pipeline execution produces a structured trace
+5. **Produce traces** — every Kernel orchestration produces a structured trace
 
 ### §7.2 Migration actions
 
-1. Add `core/os.py` adapters between Flask routes and core runtimes
+1. Add `core/os.py` adapters between Flask routes and OS Kernel orchestration
 2. Migrate `app.founder.models.FounderObject` to use `core.kernel.object.UniversalObject` as authoritative
 3. Remove demo data paths (Next.js `data/objects.ts`, founder scenario data)
-4. Wire Next.js frontend to Flask API that calls the canonical pipeline
+4. Wire Next.js frontend to Flask API that calls the OS Kernel
 
 ### §7.3 Forbidden items
 
 - No new Flask-SQLAlchemy models for domain concepts
 - No new hardcoded demo data
-- No new route that bypasses the canonical pipeline
+- No new route that bypasses OS Kernel orchestration
 - No new parallel object representations
 
 ---
 
 ## Article VIII — Verification
 
-### §8.1 Pipeline verification
+### §8.1 Orchestration verification
 
-Every canonical pipeline execution must produce:
-- A `PipelineContext` with complete trace
-- Every step recorded with start/end time, result, and runtime identity
-- No step skipped (explicit no-op declaration allowed)
-- Deterministic output for same input state
+Every OS Kernel orchestration must produce:
+- An `ExecutionContext` with complete trace
+- Every runtime invocation recorded with start/end time, result, and runtime identity
+- All intended runtime invocations completed
+- Deterministic output for same input state and intent
 
 ### §8.2 Integration verification
 
