@@ -185,16 +185,30 @@ def subscribe():
 @notifications_bp.route("/subscribe", methods=["DELETE"])
 @require_permission("rel.view")
 def unsubscribe():
-    """Remove a push subscription by endpoint."""
+    """Remove a push subscription by endpoint.
+
+    Only the owning identity may deactivate their subscription.
+    """
+    identity_id = getattr(g, "identity_id", None) or request.headers.get("X-Identity-Id")
+    if not identity_id:
+        return jsonify({"error": "Not authenticated"}), 401
+
     endpoint = request.args.get("endpoint", "")
     if not endpoint:
         return jsonify({"error": "endpoint is required"}), 400
 
     sub = PushSubscription.query.filter_by(endpoint=endpoint).first()
     if sub:
+        if sub.identity_id != identity_id:
+            logger.warning(
+                "Cross-identity unsubscribe blocked: caller=%s owner=%s",
+                identity_id, sub.identity_id,
+            )
+            return jsonify({"error": "Cannot unsubscribe another user's subscription"}), 403
         sub.is_active = False
         db.session.commit()
-        logger.info("Push subscription deactivated for endpoint=%s", endpoint[:50])
+        logger.info("Push subscription deactivated for endpoint=%s by identity=%s",
+                     endpoint[:50], identity_id)
 
     return jsonify({"success": True})
 
