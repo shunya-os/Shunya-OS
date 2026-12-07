@@ -112,18 +112,30 @@ def should_notify(
 def is_push_operational() -> bool:
     """Check whether Web Push notification delivery is operationally ready.
 
-    Requires persistent VAPID keys in the environment (not in-memory-only).
-    Returns True only when both VAPID_PRIVATE_KEY and VAPID_PUBLIC_KEY
-    environment variables are set.
+    Requires persistent VAPID keys: either in environment variables or
+    stored in the database (shunya_vapid_keys table).
+
+    Returns True when keys are available from any of:
+      - VAPID_PRIVATE_KEY + VAPID_PUBLIC_KEY environment variables
+      - shunya_vapid_keys table (persisted from a previous generation)
     """
     import os
     priv = os.environ.get("VAPID_PRIVATE_KEY", "")
     pub = os.environ.get("VAPID_PUBLIC_KEY", "")
-    if not priv or not pub:
-        logger.warning(
-            "Web Push not operational: VAPID_PRIVATE_KEY or VAPID_PUBLIC_KEY "
-            "not set in environment. Push subscriptions will not survive "
-            "process restarts."
-        )
-        return False
-    return True
+    if priv and pub:
+        return True
+
+    # Check database storage
+    try:
+        from app.notifications.models import VapidKey
+        if VapidKey.get_keys() is not None:
+            return True
+    except Exception:
+        pass
+
+    logger.warning(
+        "Web Push not operational: VAPID_PRIVATE_KEY or VAPID_PUBLIC_KEY "
+        "not set in environment and no persisted keys in database. "
+        "Push subscriptions will not survive process restarts."
+    )
+    return False

@@ -40,8 +40,14 @@ _VAPID_PUBLIC_KEY: str | None = None
 def _get_vapid_keys() -> tuple[str, str]:
     """Get or generate VAPID keys for Web Push.
 
-    Keys are stored in environment variables. If not set, they are generated
-    once and held in memory for the process lifetime.
+    Lookup order:
+      1. In-memory cache (process lifetime)
+      2. Environment variables (VAPID_PRIVATE_KEY, VAPID_PUBLIC_KEY)
+      3. Database table (shunya_vapid_keys) — survives restarts
+      4. Generate new keys, persist to database
+
+    Once generated, keys are stored in the database so they survive
+    process restarts and existing push subscriptions remain valid.
     """
     global _VAPID_PRIVATE_KEY, _VAPID_PUBLIC_KEY
 
@@ -56,7 +62,15 @@ def _get_vapid_keys() -> tuple[str, str]:
         _VAPID_PUBLIC_KEY = env_pub
         return _VAPID_PRIVATE_KEY, _VAPID_PUBLIC_KEY
 
-    # Generate new keys
+    # Try database storage
+    from app.notifications.models import VapidKey
+
+    db_keys = VapidKey.get_keys()
+    if db_keys:
+        _VAPID_PRIVATE_KEY, _VAPID_PUBLIC_KEY = db_keys
+        return _VAPID_PRIVATE_KEY, _VAPID_PUBLIC_KEY
+
+    # Generate new keys and persist to database
     from cryptography.hazmat.primitives import serialization
     from cryptography.hazmat.primitives.asymmetric import ec
 
@@ -78,6 +92,9 @@ def _get_vapid_keys() -> tuple[str, str]:
     _VAPID_PUBLIC_KEY = base64url_encode(pub_bytes)
 
     logger.info("Generated new VAPID keys for Web Push")
+
+    # Persist to database so they survive process restarts
+    VapidKey.set_keys(_VAPID_PRIVATE_KEY, _VAPID_PUBLIC_KEY)
     return _VAPID_PRIVATE_KEY, _VAPID_PUBLIC_KEY
 
 
@@ -286,31 +303,48 @@ def send_notification():
     sent_count = 0
     failed_count = 0
     for sub in subs:
-        try:
-            sub_info = sub.to_subscription_dict()
-            webpush(
-                subscription_info=sub_info,
-                data=json.dumps({
-                    "title": title,
-                    "body": body,
-                    "url": url,
-                    "tag": tag,
-                    "timestamp": datetime.now(timezone.utc).isoformat(),
-                }),
-                vapid_private_key=priv_key,
-                vapid_claims={
-                    "sub": f"mailto:{os.environ.get('VAPID_CONTACT', 'shunya@nousresearch.com')}",
-                },
-            )
-            sent_count += 1
-            sub.last_used_at = datetime.now(timezone.utc)
-        except Exception as exc:
-            logger.warning("Push failed for sub %d: %s", sub.id, exc)
-            # If the push service returns 410 Gone, the subscription is dead
-            if "410" in str(exc) or "gone" in str(exc).lower():
-                sub.is_active = False
-                logger.info("Deactivated dead subscription %d", sub.id)
-            failed_count += 1
+        attempt = 0
+        max_retries = 2
+        last_exc = None
+        while attempt <= max_retries:
+            try:
+                sub_info = sub.to_subscription_dict()
+                webpush(
+                    subscription_info=sub_info,
+                    data=json.dumps({
+                        "title": title,
+                        "body": body,
+                        "url": url,
+                        "tag": tag,
+                        "timestamp": datetime.now(timezone.utc).isoformat(),
+                    }),
+                    vapid_private_key=priv_key,
+                    vapid_claims={
+                        "sub": f"mailto:{os.environ.get('VAPID_CONTACT', 'shunya@nousresearch.com')}",
+                    },
+                )
+                sent_count += 1
+                sub.last_used_at = datetime.now(timezone.utc)
+                break  # success — exit retry loop
+            except Exception as exc:
+                last_exc = exc
+                attempt += 1
+                if attempt <= max_retries:
+                    logger.info(
+                        "Push retry %d/%d for sub %d: %s",
+                        attempt, max_retries, sub.id, exc,
+                    )
+                    continue
+                # If the push service returns 410 Gone, the subscription is dead
+                if "410" in str(exc) or "gone" in str(exc).lower():
+                    sub.is_active = False
+                    logger.info("Deactivated dead subscription %d after %d retries", sub.id, attempt)
+                else:
+                    logger.warning(
+                        "Push failed for sub %d after %d retries: %s",
+                        sub.id, attempt, exc,
+                    )
+                failed_count += 1
 
     db.session.commit()
     return jsonify({

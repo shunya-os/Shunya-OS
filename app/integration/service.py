@@ -42,7 +42,21 @@ def create_notification(
     space_id: str | None = None,
     conv_id: str | None = None,
 ) -> Notification:
-    """Create a notification and attempt email dispatch if configured."""
+    """Create a notification and attempt email dispatch if configured.
+
+    Gates creation on user notification preferences — if the user has
+    disabled this event type for the in-app channel, no record is created.
+    """
+    from app.notifications.preference_service import should_notify
+
+    if not should_notify(identity_id, notification_type, "in-app"):
+        logger.info(
+            "Notification suppressed (preference): %s type=%s",
+            identity_id, notification_type,
+        )
+        # Return a placeholder so callers don't crash on None
+        return Notification(identity_id=identity_id, notification_type=notification_type, title="")
+
     notif = Notification(
         identity_id=identity_id,
         notification_type=notification_type,

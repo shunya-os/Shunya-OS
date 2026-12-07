@@ -53,6 +53,45 @@ class PushSubscription(db.Model):
         }
 
 
+class VapidKey(db.Model):
+    """Persistent VAPID key pair for Web Push.
+
+    A single-row table storing the private and public VAPID keys.
+    Created on first access when environment variables are absent.
+    Survives process restarts, unlike the in-memory-only fallback.
+    """
+
+    __tablename__ = "shunya_vapid_keys"
+
+    id = db.Column(db.Integer, primary_key=True)
+    private_key = db.Column(Text, nullable=False)
+    public_key = db.Column(Text, nullable=False)
+    created_at = db.Column(db.DateTime, default=datetime.utcnow, nullable=False)
+    updated_at = db.Column(
+        db.DateTime, default=datetime.utcnow, onupdate=datetime.utcnow
+    )
+
+    @classmethod
+    def get_keys(cls) -> tuple[str, str] | None:
+        """Return (private_key, public_key) from the database, or None."""
+        row = cls.query.first()
+        if row:
+            return row.private_key, row.public_key
+        return None
+
+    @classmethod
+    def set_keys(cls, private_key: str, public_key: str) -> None:
+        """Upsert the key pair into the database."""
+        row = cls.query.first()
+        if row:
+            row.private_key = private_key
+            row.public_key = public_key
+        else:
+            row = cls(private_key=private_key, public_key=public_key)
+            db.session.add(row)
+        db.session.commit()
+
+
 DEFAULT_EVENT_TYPES = [
     "attention.item",
     "execution.completed",

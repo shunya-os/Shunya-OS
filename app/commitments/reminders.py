@@ -59,6 +59,12 @@ def raise_due_commitment_notifications() -> int:
             continue
 
         from app.integration.models import Notification as NotificationRecord
+        from app.notifications.preference_service import should_notify
+
+        # Gate on notification preferences for in-app channel
+        if not should_notify(owner, "commitment_due", "in-app"):
+            db.session.add(c)
+            continue
 
         notif = NotificationRecord(
             identity_id=owner,
