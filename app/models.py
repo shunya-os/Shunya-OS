@@ -433,8 +433,11 @@ class PersonIdentity(db.Model):
     def __repr__(self):
         return f"<PersonIdentity #{self.id} {self.identity_type}:{self.identity_value}>"
 class Notification(db.Model):
-    """In-app notification for users, with optional lead/tenant scoping."""
+    """Legacy user notification record.
 
+    DEPRECATED — use app.integration.models.Notification (m6_notifications table)
+    for all new code. This table is maintained for backward compatibility.
+    """
     __tablename__ = "notifications"
     __table_args__ = (
         Index("ix_notifications_user_read", "user_id", "is_read", "created_at"),
