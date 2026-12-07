@@ -41,6 +41,13 @@ _SAFE_DB_NAMES = frozenset({
     "test_db",
 })
 
+_SAFE_DB_PATH_PREFIXES = frozenset({
+    "/tmp/",
+    "tmp/",
+    "/home/shunya-deploy/.hermes/cache/scratch/",
+    "home/shunya-deploy/.hermes/cache/scratch/",
+})
+
 _SAFE_HOSTS = frozenset({"127.0.0.1", "localhost", "", None})
 
 _PROD_HOSTS = frozenset({"production", "prod", "db.shunyaos.com"})
@@ -92,7 +99,11 @@ def _verify_database_safe(app) -> None:
     db_name = parsed.path.lstrip("/") if parsed.path else ""
     if dialect == "sqlite":
         # SQLite path is the database name for safety checking
-        db_name = parsed.path if parsed.path else ":memory:"
+        # Normalize: strip leading double-slash from sqlite:////path URLs
+        raw_path = parsed.path if parsed.path else ":memory:"
+        db_name = raw_path.lstrip("/")
+        if not db_name:
+            db_name = ":memory:"
 
     logger.info("Resolved database: driver=%s host=%s db=%s", dialect, host or "localhost", db_name)
 
@@ -113,12 +124,25 @@ def _verify_database_safe(app) -> None:
 
     # Check against safe allowlist
     if db_name and db_name.lower() not in _SAFE_DB_NAMES:
-        logger.error(
-            "REFUSED: database '%s' is not in the safe allowlist. "
-            "Add it to _SAFE_DB_NAMES in this script if intentionally safe.",
-            db_name,
-        )
-        sys.exit(1)
+        # For SQLite, check if the path is under a safe directory
+        if dialect == "sqlite":
+            path_allowed = any(db_name.startswith(prefix) for prefix in _SAFE_DB_PATH_PREFIXES)
+            if not path_allowed:
+                logger.error(
+                    "REFUSED: SQLite database '%s' is not in the safe allowlist "
+                    "and not under a safe path prefix. "
+                    "Add it to _SAFE_DB_NAMES or _SAFE_DB_PATH_PREFIXES "
+                    "if intentionally safe.",
+                    db_name,
+                )
+                sys.exit(1)
+        else:
+            logger.error(
+                "REFUSED: database '%s' is not in the safe allowlist. "
+                "Add it to _SAFE_DB_NAMES in this script if intentionally safe.",
+                db_name,
+            )
+            sys.exit(1)
 
     # Refuse non-SQLite dialects for backfill (safety: no production PG)
     if dialect != "sqlite":
