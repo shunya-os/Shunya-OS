@@ -76,50 +76,44 @@ class TestSigninAuthenticationPath:
         )
         result = runtime.process(ctx, PipelineStage.IDENTITY_RESOLUTION)
         assert result["status"] == "completed"
-        assert "identity" in result
-        # No password checking in IdentityRuntime
+        # IdentityRuntime returns identity_id but does NOT check credentials
+        assert "identity_id" in result, \
+            "IdentityRuntime should return identity_id when identity resolved"
+        assert result.get("found") is True
+        # No password checking in IdentityRuntime — it does NOT have access
+        # to password hashes and does not verify them
+        assert "password" not in str(result).lower(), \
+            "IdentityRuntime should never check or return password data"
 
     # ──────────────────────────────────────────────────────────────
     # Test 3: Route-level signin checks password OUTSIDE pipeline
     # ──────────────────────────────────────────────────────────────
 
-    def test_route_handler_checks_password(self):
-        """The actual authentication (password checking) happens in the
-        route handler BEFORE or AFTER the pipeline call, not in the pipeline.
+    def test_route_handler_does_not_call_pipeline(self):
+        """The api_founder_signin route handler does NOT call
+        os_adapter.sign_in() or process_intent(). Authentication
+        (password check, MFA check, session creation) is handled
+        entirely within the route handler, without pipeline involvement.
         
-        The api_founder_signin handler (app/founder/routes.py:201+):
-        1. Queries TeamMember by email
-        2. Checks password hash
-        3. Checks MFA
-        4. THEN creates session
-        The pipeline call (via sign_in()) is ADDITIONAL to this flow.
+        This is a CORRECTION to the previous report which claimed
+        sign_in() was a pipeline caller.
         """
-        # This is a source-verified claim. Let's verify by checking
-        # the actual route handler code structure:
-        # 
-        # app/founder/routes.py:201-215:
-        #   def api_founder_signin():
-        #     data = request.get_json()
-        #     email = data.get("email")
-        #     password = data.get("password")
-        #     # PHASE 1: Find existing verified TeamMember
-        #     tm = TeamMember.query.filter_by(email=email, ...).first()
-        #     # ... password check happens here ...
-        #     # THEN pipeline sign_in() is called
-        #     
-        # The password/mfa checks precede the pipeline call.
-        # The pipeline sign_in is a secondary identity-resolution step
-        # that happens AFTER the actual authentication.
         import ast, inspect
         from app.founder import routes
 
         source = inspect.getsource(routes.api_founder_signin)
-        # Verify password check (check_password_hash or similar) exists
-        assert 'password' in source.lower(), \
-            "Route handler must reference password"
-        assert 'check_password' in source.lower() or 'verify' in source.lower() \
-            or 'authenticate' in source.lower(), \
-            "Route handler should contain credential verification"
-        # Verify pipeline sign_in() is called later
-        assert 'sign_in(' in source or 'process_intent' in source, \
-            "Route handler should call sign_in pipeline"
+        # Verify credential verification happens in the handler
+        assert 'check_password' in source or 'check_password(' in source, \
+            "Route handler must contain password verification"
+        assert '_mfa_enforced_for' in source, \
+            "Route handler must contain MFA enforcement check"
+        
+        # Verify the handler does NOT call the pipeline sign_in
+        assert 'sign_in(' not in source, \
+            "Route handler should NOT call os_adapter.sign_in()"
+        assert 'process_intent(' not in source, \
+            "Route handler should NOT call process_intent()"
+        
+        # Verify TeamMember query — the actual auth mechanism
+        assert 'TeamMember.query.filter_by' in source, \
+            "Route handler should query TeamMember for auth"
