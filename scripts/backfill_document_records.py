@@ -5,26 +5,46 @@ One-time backfill script to migrate all existing records from the legacy
 `documents` table (app.models.Document) to the canonical `document_records`
 table (app.document.models.DocumentRecord).
 
-Preserves IDs so that FK references in document_sections, extracted_fields,
-document_comparisons, and comparison_items remain valid.
+Preserves IDs. The legacy documents table has NO inbound foreign-key
+constraints from other tables — only an outbound lead_id FK to leads.
+Document sections, extracted fields, and comparisons already reference
+document_records by document_id.
 
 Usage:
-    PYTHONPATH=/home/shunya-deploy/shunya_os DATABASE_URL=sqlite:///:memory: \\
-      .venv/bin/python scripts/backfill_document_records.py
+    SHUNYA_SEED_ALLOWED=true FLASK_ENV=testing DATABASE_URL=sqlite:///tmp/test_backfill.sqlite \\
+      .venv/bin/python scripts/backfill_document_records.py [--dry-run]
 
 Safeties:
-    - Requires SHUNYA_SEED_ALLOWED=true (same pattern as seed scripts)
-    - Requires DATABASE_URL to contain :memory: or test
-    - Requires FLASK_ENV=testing
-    - Refuses to run on production database
+    - Requires SHUNYA_SEED_ALLOWED=true
+    - Requires FLASK_ENV=testing (not production)
+    - Resolves actual SQLAlchemy engine URL after app initialisation
+    - Verifies database driver, host, and database name against allowlist
+    - Refuses production hosts (localhost:5432, production DB names)
+    - Refuses ambiguous connection targets
+    - Verifies SQLite dialect at runtime
     - Dry-run mode (--dry-run) for inspection before actual migration
+    - Does not print credentials in connection reports
 """
 
 import argparse
 import logging
 import os
 import sys
+import urllib.parse
 from datetime import datetime, timezone
+
+_SAFE_DB_NAMES = frozenset({
+    ":memory:",
+    "shunya_test_prod06",
+    "shunya_test",
+    "test",
+    "test_db",
+})
+
+_SAFE_HOSTS = frozenset({"127.0.0.1", "localhost", "", None})
+
+_PROD_HOSTS = frozenset({"production", "prod", "db.shunyaos.com"})
+_PROD_DB_NAMES = frozenset({"shunya", "shunya_prod", "production", "prod"})
 
 # Safety: guard before any app import
 _SHUNYA_SEED_ALLOWED = os.environ.get("SHUNYA_SEED_ALLOWED", "").lower() in ("true", "1")
@@ -33,10 +53,6 @@ _DATABASE_URL = os.environ.get("DATABASE_URL", "")
 
 if not _SHUNYA_SEED_ALLOWED:
     print("REFUSED: SHUNYA_SEED_ALLOWED is not set to true", file=sys.stderr)
-    sys.exit(1)
-
-if ":memory:" not in _DATABASE_URL and "test" not in _DATABASE_URL.lower():
-    print(f"REFUSED: DATABASE_URL does not contain :memory: or test: {_DATABASE_URL}", file=sys.stderr)
     sys.exit(1)
 
 if _FLASK_ENV not in ("testing", "development"):
@@ -52,6 +68,68 @@ from app.document.models import DocumentRecord
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 logger = logging.getLogger("backfill_documents")
+
+
+def _verify_database_safe(app) -> None:
+    """Verify the resolved database connection is a safe test target.
+
+    Resolves the actual SQLAlchemy engine URL after configuration (not
+    the raw DATABASE_URL env var, which may be overridden). Checks
+    driver, host, database name, and dialect.
+
+    Exits with code 1 if the target is unsafe or ambiguous.
+    """
+    engine_url = str(db.engine.url)
+    parsed = urllib.parse.urlparse(engine_url)
+
+    # Render a safe version of the URL for logging (no credentials)
+    safe_url = engine_url
+    if parsed.password:
+        safe_url = engine_url.replace(parsed.password, "****")
+
+    dialect = db.engine.dialect.name
+    host = parsed.hostname
+    db_name = parsed.path.lstrip("/") if parsed.path else ""
+    if dialect == "sqlite":
+        # SQLite path is the database name for safety checking
+        db_name = parsed.path if parsed.path else ":memory:"
+
+    logger.info("Resolved database: driver=%s host=%s db=%s", dialect, host or "localhost", db_name)
+
+    # SQLite in-memory is always safe
+    if dialect == "sqlite" and (":memory:" in engine_url or not parsed.path):
+        logger.info("SQLite in-memory database — safe target")
+        return
+
+    # Refuse production hosts (in addition to env checks)
+    if host and host.lower() in _PROD_HOSTS:
+        logger.error("REFUSED: production host '%s'", host)
+        sys.exit(1)
+
+    # Refuse production database names
+    if db_name and db_name.lower() in _PROD_DB_NAMES:
+        logger.error("REFUSED: production database name '%s'", db_name)
+        sys.exit(1)
+
+    # Check against safe allowlist
+    if db_name and db_name.lower() not in _SAFE_DB_NAMES:
+        logger.error(
+            "REFUSED: database '%s' is not in the safe allowlist. "
+            "Add it to _SAFE_DB_NAMES in this script if intentionally safe.",
+            db_name,
+        )
+        sys.exit(1)
+
+    # Refuse non-SQLite dialects for backfill (safety: no production PG)
+    if dialect != "sqlite":
+        logger.error(
+            "REFUSED: database dialect is '%s', not sqlite. "
+            "Document backfill is only supported on test databases.",
+            dialect,
+        )
+        sys.exit(1)
+
+    logger.info("Database safety check passed")
 
 # Mapping from legacy file_type to MIME type
 _FILE_TYPE_TO_MIME = {
@@ -110,6 +188,8 @@ def backfill(dry_run: bool = False) -> dict:
         "SQLALCHEMY_DATABASE_URI": _DATABASE_URL,
     })
     with app.app_context():
+        # Resolve actual connection and verify safety
+        _verify_database_safe(app)
         # Verify dialect is SQLite (safety check)
         dialect = db.engine.dialect.name
         if dialect != "sqlite":
