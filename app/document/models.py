@@ -48,6 +48,11 @@ class DocumentRecord(db.Model):
     # Empty when the file could not be parsed (honest 'stored_unparsed' lifecycle).
     extracted_text = db.Column(db.Text, default="")
     content_hash = db.Column(db.String(128), nullable=True, index=True)
+    # Structured intelligence data — JSON blob from document analysis
+    # (classification results, entity extraction, OCR output). Preserved
+    # from the legacy `documents.structured_data` column during migration.
+    # Maps to no equivalent on DocumentRecord's standard fields.
+    structured_data = db.Column(db.Text, nullable=True, default="")
     file_size = db.Column(db.Integer, default=0)
     page_count = db.Column(db.Integer, default=0)
     sheet_count = db.Column(db.Integer, default=0)
