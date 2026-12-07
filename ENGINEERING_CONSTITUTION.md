@@ -210,7 +210,7 @@ These invariants are permanent and non-negotiable:
 | 10 | Simpler architecture prevails | Arch §4 |
 | 11 | Deletion is the final step | Arch LX-06A §4 / Checkpoint K |
 | 12 | Every component visualizes Reality | Arch §17 |
-| 13 | Every interaction follows the canonical pipeline | Arch §19 |
+| 13 | Every interaction follows OS Kernel orchestration | Arch §19, OS Const §2 |
 | 14 | No duplicate patterns | Pattern Language |
 | 15 | Every convergence is independently reversible until accepted | Arch §Atomic Execution |
 

@@ -104,6 +104,23 @@ ExecutionContext {
 }
 ```
 
+### §2.4 Mandatory execution guarantees
+
+The following invariants are non-negotiable regardless of execution architecture:
+
+1. **Identity and authorization** must be established wherever the action requires them.
+2. **Evidence provenance** — every consequential action must have appropriate provenance and integrity.
+3. **Permissions and consent** — every consequential action must respect permissions and human consent.
+4. **Traceability** — every execution must be traceable.
+5. **Idempotency** — duplicate requests and retries must be safely handled.
+6. **No false completion** — runtime failure must not create a false completion record.
+7. **Outcome verification** — external outcomes must be verified where verification is possible.
+8. **Recomposition safety** — recomposition must not cause unintended duplicate external actions.
+9. **State consistency** — state changes must remain consistent and recoverable.
+10. **Human agency** — human governance and override must be preserved.
+
+These are execution guarantees, not compulsory sequential pipeline stages. They apply to every execution regardless of which runtimes are composed.
+
 ---
 
 ## Article III — Universal Object Model
@@ -274,7 +291,9 @@ No operation shall be designed around CRUD. Every operation begins with business
 
 ### §5.1 Intent catalogue
 
-| Intent | Description | Required runtimes |
+The following table is illustrative. It lists capabilities and runtimes potentially relevant to each intent. It is not an execution sequence. It does not mandate that every listed runtime must be invoked. The Kernel dynamically composes relevant runtimes based on current state, intent, evidence, permissions and time. No runtime should be invoked merely to satisfy a predetermined list.
+
+| Intent | Description | Potentially relevant capabilities and runtimes |
 |--------|-------------|-------------------|
 | `talk_to_customer` | Engage with a person or organization | Identity → Object → Graph → Memory → Reason |
 | `understand_opportunity` | Learn about a potential value exchange | Identity → Object → Graph → Memory → Reason |

@@ -11,7 +11,7 @@
 |-------|-----------|
 | **Designed** | Architecture defined, interfaces specified |
 | **Implemented** | Code exists, unit tests pass, standalone module |
-| **Integrated** | Wired into canonical pipeline, participating in OS |
+| **Integrated** | Wired into OS Kernel orchestration, participating in OS |
 | **Operational** | End-to-end tested through canonical journey |
 
 ---
