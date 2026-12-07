@@ -14,8 +14,11 @@ Usage:
 
 from datetime import datetime, timezone
 from typing import Optional
+import logging
 from app import db
 from app.models import Notification, NotificationType, ActivityLog
+
+logger = logging.getLogger(__name__)
 
 
 class NotificationManager:
@@ -34,8 +37,12 @@ class NotificationManager:
     ) -> Notification:
         """Create a new notification and persist it.
 
+        Checks user notification preferences when a specific user_id is
+        provided. System-wide notifications (user_id=None) skip preference
+        gating — they are visible to all users by design.
+
         Args:
-            type: One of NotificationType values (lead_created, payment_received, etc.)
+            type: One of NotificationType values
             title: Short notification headline
             message: Longer description / body text
             user_id: Target user (None = system-wide)
@@ -45,8 +52,31 @@ class NotificationManager:
             link: URL route the notification links to
 
         Returns:
-            The persisted Notification instance.
+            The persisted Notification instance, or a no-op instance
+            when suppressed by user preference.
         """
+        # Preference gating for user-specific notifications
+        if user_id is not None:
+            from app.notifications.preference_service import should_notify
+            from app.models import OrgMember
+
+            org_member = OrgMember.query.filter_by(
+                user_id=user_id, is_active=True
+            ).first()
+            if org_member and org_member.identity_id:
+                if not should_notify(
+                    org_member.identity_id, type, "in-app",
+                    tenant_id=tenant_id,
+                ):
+                    logger.info(
+                        "Legacy notification suppressed (preference): "
+                        "user_id=%s type=%s", user_id, type,
+                    )
+                    return Notification(
+                        type=type, title=title, message=message,
+                        user_id=user_id, lead_id=lead_id,
+                    )
+
         # Auto-assign icon based on type if not provided
         if icon is None:
             icon_map = {
